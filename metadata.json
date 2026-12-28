@@ -1,0 +1,6 @@
+{
+  "name": "CreatorCrew AI",
+  "description": "Live multi-agent AI studio for content creators with 6 specialized personas, camera view, voice chat, video audits, thumbnail scoring, and cloud-saved production packs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

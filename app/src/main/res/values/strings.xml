@@ -1,0 +1,30 @@
+<resources>
+    <string name="app_name">CreatorCrew AI</string>
+    <string name="badge_live">CreatorCrew AI • LIVE</string>
+    <string name="badge_creator_host">CREATOR (HOST)</string>
+    <string name="action_projects">Projects</string>
+    <string name="mode_quick">Quick</string>
+    <string name="mode_deep">Deep</string>
+    <string name="cd_settings">Studio settings</string>
+    <string name="cd_mic">Toggle microphone</string>
+    <string name="cd_camera">Toggle camera</string>
+    <string name="cd_upload">Upload media for audit</string>
+    <string name="cd_files">Open production pack</string>
+    <string name="cd_end">End call or interrupt</string>
+    <string name="cd_send">Send message</string>
+    <string name="label_mic">Mic</string>
+    <string name="label_camera">Camera</string>
+    <string name="label_upload">Upload</string>
+    <string name="label_files">Files</string>
+    <string name="label_end">End</string>
+    <string name="status_active">ACTIVE</string>
+    <string name="status_locked">LOCKED</string>
+    <string name="caption_placeholder">Ask your crew in বাংলা or English…</string>
+    <string name="upload_title">Media Audit &amp; Thumbnail Lab</string>
+    <string name="pack_title">Production Pack</string>
+    <string name="projects_title">Projects</string>
+    <string name="settings_title">Studio Settings</string>
+    <string name="default_welcome_caption">Ready when you are! Tap Mic, type a topic, or tap any agent card to ask them directly.</string>
+    <string name="camera_off_title">Camera Off</string>
+    <string name="camera_off_subtitle">Tap Camera to go live in studio</string>
+</resources>

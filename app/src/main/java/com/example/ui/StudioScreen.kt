@@ -1,0 +1,396 @@
+package com.example.ui
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.TargetLanguage
+import com.example.ui.components.AgentGrid
+import com.example.ui.components.BottomControlBar
+import com.example.ui.components.CameraHostCard
+import com.example.ui.components.LiveCaptionBar
+import com.example.ui.components.ProductionPackSheet
+import com.example.ui.components.ProjectsSheet
+import com.example.ui.components.StudioSettingsSheet
+import com.example.ui.components.TopStudioBar
+import com.example.ui.components.UploadAuditSheet
+import com.example.ui.theme.EndCallRed
+import com.example.ui.theme.LiveGreen
+import com.example.ui.theme.StudioDeep
+import com.example.ui.theme.StudioVoid
+import com.example.ui.theme.TextPrimary
+import kotlinx.coroutines.delay
+
+@Composable
+fun StudioScreen(
+    viewModel: StudioViewModel
+) {
+    val context = LocalContext.current
+
+    val projects by viewModel.projects.collectAsStateWithLifecycle()
+    val selectedProjectId by viewModel.selectedProjectId.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val keyStatuses by viewModel.keyStatuses.collectAsStateWithLifecycle()
+    val artifacts by viewModel.artifacts.collectAsStateWithLifecycle()
+    val meetingMode by viewModel.meetingMode.collectAsStateWithLifecycle()
+    val lockedAgent by viewModel.lockedAgent.collectAsStateWithLifecycle()
+    val activeSpeakingAgent by viewModel.activeSpeakingAgent.collectAsStateWithLifecycle()
+    val captionAgent by viewModel.captionAgent.collectAsStateWithLifecycle()
+    val captionText by viewModel.captionText.collectAsStateWithLifecycle()
+    val isThinking by viewModel.isThinking.collectAsStateWithLifecycle()
+    val isListening by viewModel.isListening.collectAsStateWithLifecycle()
+    val isCameraOn by viewModel.isCameraOn.collectAsStateWithLifecycle()
+    val errorBanner by viewModel.errorBanner.collectAsStateWithLifecycle()
+    val statusToast by viewModel.statusToast.collectAsStateWithLifecycle()
+    val promptOpenSettings by viewModel.promptOpenSettings.collectAsStateWithLifecycle()
+    val thumbnailGenState by viewModel.thumbnailGenState.collectAsStateWithLifecycle()
+
+    var draftMessage by remember { mutableStateOf("") }
+    var showProjects by remember { mutableStateOf(false) }
+    var showUpload by remember { mutableStateOf(false) }
+    var showFiles by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+
+    LaunchedEffect(promptOpenSettings) {
+        if (promptOpenSettings) {
+            showSettings = true
+            viewModel.consumeSettingsPrompt()
+        }
+    }
+
+    var hasCameraPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var hasAudioPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasCameraPermission = granted
+        if (!granted && isCameraOn) {
+            viewModel.toggleCamera()
+        }
+    }
+
+    val speechRecognizer = remember(context) {
+        if (SpeechRecognizer.isRecognitionAvailable(context)) {
+            SpeechRecognizer.createSpeechRecognizer(context)
+        } else {
+            null
+        }
+    }
+
+    DisposableEffect(speechRecognizer) {
+        speechRecognizer?.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                viewModel.setListening(true)
+            }
+            override fun onBeginningOfSpeech() = Unit
+            override fun onRmsChanged(rmsdB: Float) = Unit
+            override fun onBufferReceived(buffer: ByteArray?) = Unit
+            override fun onEndOfSpeech() {
+                viewModel.setListening(false)
+            }
+            override fun onError(error: Int) {
+                viewModel.setListening(false)
+            }
+            override fun onResults(results: Bundle?) {
+                viewModel.setListening(false)
+                val spoken = results
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                    ?.trim()
+                if (!spoken.isNullOrEmpty()) {
+                    viewModel.sendUserMessage(spoken)
+                }
+            }
+            override fun onPartialResults(partialResults: Bundle?) {
+                val partial = partialResults
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                if (!partial.isNullOrEmpty()) {
+                    draftMessage = partial
+                }
+            }
+            override fun onEvent(eventType: Int, params: Bundle?) = Unit
+        })
+        onDispose {
+            try {
+                speechRecognizer?.destroy()
+            } catch (_: Exception) {
+                // Safe destroy
+            }
+        }
+    }
+
+    fun startVoiceCapture() {
+        val recognizer = speechRecognizer ?: run {
+            viewModel.sendUserMessage(draftMessage.ifBlank { return })
+            return
+        }
+        val langTag = when (settings.preferredLanguage) {
+            TargetLanguage.BN -> "bn-BD"
+            TargetLanguage.EN -> "en-US"
+            TargetLanguage.AUTO -> "bn-BD"
+        }
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+        try {
+            recognizer.startListening(intent)
+        } catch (_: Exception) {
+            viewModel.setListening(false)
+        }
+    }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasAudioPermission = granted
+        if (granted) startVoiceCapture()
+    }
+
+    LaunchedEffect(statusToast) {
+        if (statusToast != null) {
+            delay(2500L)
+            viewModel.clearToast()
+        }
+    }
+
+    val activeProjectTitle = projects.firstOrNull { it.id == selectedProjectId }?.title
+        ?: "CreatorCrew Studio"
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(StudioDeep, StudioVoid, StudioVoid)
+                )
+            )
+            .statusBarsPadding(),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 600.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            TopStudioBar(
+                meetingMode = meetingMode,
+                onOpenProjects = { showProjects = true },
+                onToggleMode = { viewModel.setMeetingMode(it) },
+                onOpenSettings = { showSettings = true }
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(horizontal = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                CameraHostCard(
+                    isCameraOn = isCameraOn,
+                    hasCameraPermission = hasCameraPermission,
+                    projectTitle = activeProjectTitle,
+                    isListening = isListening,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(0.32f)
+                )
+
+                AgentGrid(
+                    activeSpeakingAgent = activeSpeakingAgent,
+                    lockedAgent = lockedAgent,
+                    onAgentClick = { viewModel.toggleLockAgent(it) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(0.68f)
+                )
+
+                LiveCaptionBar(
+                    agent = captionAgent,
+                    captionText = captionText,
+                    isThinking = isThinking,
+                    draftMessage = draftMessage,
+                    onDraftChange = { draftMessage = it },
+                    onSend = {
+                        val toSend = draftMessage
+                        draftMessage = ""
+                        viewModel.sendUserMessage(toSend)
+                    }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            BottomControlBar(
+                isListening = isListening,
+                isCameraOn = isCameraOn && hasCameraPermission,
+                onMicClick = {
+                    if (isListening) {
+                        speechRecognizer?.stopListening()
+                        viewModel.setListening(false)
+                    } else if (hasAudioPermission) {
+                        startVoiceCapture()
+                    } else {
+                        audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                },
+                onCameraClick = {
+                    if (!hasCameraPermission) {
+                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    } else {
+                        viewModel.toggleCamera()
+                    }
+                },
+                onUploadClick = { showUpload = true },
+                onFilesClick = { showFiles = true },
+                onEndClick = {
+                    speechRecognizer?.cancel()
+                    viewModel.interruptOrEndCall()
+                }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = errorBanner != null,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 56.dp, start = 20.dp, end = 20.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = EndCallRed.copy(alpha = 0.94f)
+            ) {
+                Box(modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)) {
+                    Text(
+                        text = errorBanner.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextPrimary,
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(end = 56.dp)
+                    )
+                    TextButton(
+                        onClick = { viewModel.clearError() },
+                        modifier = Modifier.align(Alignment.CenterEnd)
+                    ) {
+                        Text("OK", color = TextPrimary)
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = statusToast != null && errorBanner == null,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 56.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = LiveGreen.copy(alpha = 0.92f)
+            ) {
+                Text(
+                    text = statusToast.orEmpty(),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = StudioVoid,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
+                )
+            }
+        }
+    }
+
+    if (showProjects) {
+        ProjectsSheet(
+            projects = projects,
+            selectedProjectId = selectedProjectId,
+            onSelect = { viewModel.selectProject(it) },
+            onCreate = { title, niche -> viewModel.createProject(title, niche) },
+            onRename = { id, title, niche -> viewModel.renameProject(id, title, niche) },
+            onDelete = { viewModel.deleteProject(it) },
+            onDismiss = { showProjects = false }
+        )
+    }
+
+    if (showUpload) {
+        UploadAuditSheet(
+            thumbnailGenState = thumbnailGenState,
+            onAuditThumbnail = { uri, notes -> viewModel.auditUploadedThumbnail(context, uri, notes) },
+            onAuditVideo = { uri, notes -> viewModel.auditUploadedVideo(context, uri, notes) },
+            onGenerateThumbnail = { prompt -> viewModel.generateThumbnailConcept(prompt) },
+            onResetGenState = { viewModel.resetThumbnailGenState() },
+            onDismiss = { showUpload = false }
+        )
+    }
+
+    if (showFiles) {
+        ProductionPackSheet(
+            artifacts = artifacts,
+            onDeleteArtifact = { viewModel.deleteArtifact(it) },
+            onCopiedToast = { viewModel.showToast("Copied to clipboard") },
+            onDismiss = { showFiles = false }
+        )
+    }
+
+    if (showSettings) {
+        StudioSettingsSheet(
+            settings = settings,
+            keyStatuses = keyStatuses,
+            onSave = { lang, voice, mode, model, keys ->
+                viewModel.updateSettings(lang, voice, mode, model, keys)
+            },
+            onDismiss = { showSettings = false }
+        )
+    }
+}
