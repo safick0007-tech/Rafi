@@ -67,6 +67,10 @@ fun StudioScreen(
     val selectedProjectId by viewModel.selectedProjectId.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val keyStatuses by viewModel.keyStatuses.collectAsStateWithLifecycle()
+    val activeModel by viewModel.activeModel.collectAsStateWithLifecycle()
+    val routerStatus by viewModel.routerStatus.collectAsStateWithLifecycle()
+    val isVerifyingKeys by viewModel.isVerifyingKeys.collectAsStateWithLifecycle()
+    val lastVerificationReport by viewModel.lastVerificationReport.collectAsStateWithLifecycle()
     val artifacts by viewModel.artifacts.collectAsStateWithLifecycle()
     val meetingMode by viewModel.meetingMode.collectAsStateWithLifecycle()
     val lockedAgent by viewModel.lockedAgent.collectAsStateWithLifecycle()
@@ -201,6 +205,13 @@ fun StudioScreen(
         if (statusToast != null) {
             delay(2500L)
             viewModel.clearToast()
+        }
+    }
+
+    LaunchedEffect(routerStatus) {
+        if (routerStatus != null) {
+            delay(4000L)
+            viewModel.clearRouterStatus()
         }
     }
 
@@ -349,6 +360,30 @@ fun StudioScreen(
                 )
             }
         }
+
+        // Tiny non-blocking rotation indicator pill (zero-interruption UX)
+        AnimatedVisibility(
+            visible = routerStatus != null && statusToast == null && errorBanner == null,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 54.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = StudioDeep.copy(alpha = 0.90f),
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    com.example.ui.theme.ScriptPrimary.copy(alpha = 0.65f)
+                )
+            ) {
+                Text(
+                    text = routerStatus.orEmpty(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = com.example.ui.theme.ScriptPrimary,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                )
+            }
+        }
     }
 
     if (showProjects) {
@@ -387,10 +422,19 @@ fun StudioScreen(
         StudioSettingsSheet(
             settings = settings,
             keyStatuses = keyStatuses,
-            onSave = { lang, voice, mode, model, keys ->
-                viewModel.updateSettings(lang, voice, mode, model, keys)
+            activeModel = activeModel,
+            isVerifying = isVerifyingKeys,
+            verificationReport = lastVerificationReport,
+            onSaveAndVerify = { lang, voice, mode, model, keys ->
+                viewModel.verifyAndSaveSettings(lang, voice, mode, model, keys)
             },
-            onDismiss = { showSettings = false }
+            onClearKeys = {
+                viewModel.clearAllApiKeys()
+            },
+            onDismiss = {
+                viewModel.clearVerificationFeedback()
+                showSettings = false
+            }
         )
     }
 }

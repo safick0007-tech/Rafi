@@ -20,6 +20,7 @@ import com.example.data.ProjectDoc
 import com.example.data.StudioSettings
 import com.example.data.TargetLanguage
 import com.example.data.ThumbnailGenState
+import com.example.data.VerificationReport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -83,7 +84,15 @@ class StudioViewModel(
     val thumbnailGenState: StateFlow<ThumbnailGenState> = _thumbnailGenState.asStateFlow()
 
     val keyStatuses: StateFlow<Map<String, KeyStatus>> = orchestrator.keyStatuses
+    val activeModel: StateFlow<String> = orchestrator.activeModel
+    val routerStatus: StateFlow<String?> = orchestrator.routerStatus
     val settings: StateFlow<StudioSettings> = repository.settingsFlow
+
+    private val _isVerifyingKeys = MutableStateFlow(false)
+    val isVerifyingKeys: StateFlow<Boolean> = _isVerifyingKeys.asStateFlow()
+
+    private val _lastVerificationReport = MutableStateFlow<VerificationReport?>(null)
+    val lastVerificationReport: StateFlow<VerificationReport?> = _lastVerificationReport.asStateFlow()
 
     private var activeAiJob: Job? = null
     private var activeSpeechJob: Job? = null
@@ -225,6 +234,14 @@ class StudioViewModel(
 
     fun consumeSettingsPrompt() {
         _promptOpenSettings.value = false
+    }
+
+    fun clearRouterStatus() {
+        orchestrator.clearRouterStatus()
+    }
+
+    fun clearVerificationFeedback() {
+        _lastVerificationReport.value = null
     }
 
     fun interruptOrEndCall() {
@@ -404,39 +421,99 @@ class StudioViewModel(
         }
     }
 
-    fun updateSettings(
+    fun verifyAndSaveSettings(
         preferredLanguage: TargetLanguage,
         voiceEnabled: Boolean,
         defaultMode: MeetingMode,
         selectedModel: String,
-        apiKeys: List<String>
+        rawKeys: List<String>
     ) {
-        val removedKeys = settings.value.apiKeys.filter { it !in apiKeys }
-        removedKeys.forEach { orchestrator.clearKeyStatus(it) }
+        val cleanModel = selectedModel.trim().ifBlank { StudioSettings.DEFAULT_MODEL }
+        val cleanKeys = rawKeys.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 
-        repository.settingsStore.updatePreferences(
-            preferredLanguage = preferredLanguage,
-            voiceEnabled = voiceEnabled,
-            defaultMode = defaultMode,
-            selectedModel = selectedModel,
-            apiKeys = apiKeys
-        )
-        _meetingMode.value = defaultMode
-        _statusToast.value = if (apiKeys.isNotEmpty()) {
-            "Saved (${apiKeys.size} API key${if (apiKeys.size == 1) "" else "s"})"
-        } else {
-            "Settings saved"
+        if (cleanKeys.isEmpty()) {
+            repository.settingsStore.updatePreferences(
+                preferredLanguage = preferredLanguage,
+                voiceEnabled = voiceEnabled,
+                defaultMode = defaultMode,
+                selectedModel = cleanModel,
+                apiKeys = emptyList(),
+                isVerified = false,
+                verificationBanner = "",
+                verificationDetail = "",
+                activeModelName = cleanModel
+            )
+            _meetingMode.value = defaultMode
+            _lastVerificationReport.value = null
+            _statusToast.value = "Settings saved"
+            return
         }
+
+        viewModelScope.launch {
+            _isVerifyingKeys.value = true
+            _lastVerificationReport.value = null
+            try {
+                val report = orchestrator.verifyKeys(cleanKeys, cleanModel)
+                _lastVerificationReport.value = report
+                if (report.isSuccess) {
+                    repository.settingsStore.updatePreferences(
+                        preferredLanguage = preferredLanguage,
+                        voiceEnabled = voiceEnabled,
+                        defaultMode = defaultMode,
+                        selectedModel = cleanModel,
+                        apiKeys = report.validKeys,
+                        isVerified = true,
+                        verificationBanner = report.bannerText,
+                        verificationDetail = report.detailText,
+                        activeModelName = report.activeModel
+                    )
+                    _meetingMode.value = defaultMode
+                    _errorBanner.value = null
+                    _captionText.value = "Ready! ${report.validKeys.size} Gemini key(s) verified • ${StudioSettings.shortModelName(report.activeModel)}"
+                } else {
+                    repository.settingsStore.updatePreferences(
+                        preferredLanguage = preferredLanguage,
+                        voiceEnabled = voiceEnabled,
+                        defaultMode = defaultMode,
+                        selectedModel = cleanModel,
+                        apiKeys = settings.value.apiKeys,
+                        isVerified = false,
+                        verificationBanner = "",
+                        verificationDetail = "",
+                        activeModelName = cleanModel
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _lastVerificationReport.value = VerificationReport(
+                    validKeys = emptyList(),
+                    removedInvalidCount = 0,
+                    rateLimitedKeysCount = 0,
+                    respondingModels = emptyList(),
+                    primaryModel = cleanModel,
+                    activeModel = cleanModel,
+                    bannerText = "",
+                    detailText = e.localizedMessage ?: "Verification failed. Check your network and try again.",
+                    isSuccess = false
+                )
+            } finally {
+                _isVerifyingKeys.value = false
+            }
+        }
+    }
+
+    fun clearAllApiKeys() {
+        orchestrator.resetHealthState()
+        repository.settingsStore.clearKeysAndVerification()
+        _lastVerificationReport.value = null
+        _statusToast.value = "API keys cleared"
     }
 
     private suspend fun handleOrchestrationResult(
         projectId: String,
         result: OrchestrationResult
     ) {
-        if (result.rotatedFromIndex != null) {
-            _statusToast.value = "Key #${result.rotatedFromIndex + 1} rate-limited → rotated to Key #${result.usedKeyIndex + 1}"
-        }
-
         if (result.updatedMemorySummary.isNotBlank()) {
             repository.updateProject(
                 projectId = projectId,

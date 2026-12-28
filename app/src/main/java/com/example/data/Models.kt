@@ -286,23 +286,66 @@ data class ProductionArtifactDoc(
     val updatedAt: Long = 0L
 )
 
+data class ModelChipOption(
+    val shortLabel: String,
+    val fullName: String
+)
+
 data class StudioSettings(
     val preferredLanguage: TargetLanguage = TargetLanguage.AUTO,
     val voiceEnabled: Boolean = true,
     val defaultMode: MeetingMode = MeetingMode.QUICK,
     val selectedModel: String = DEFAULT_MODEL,
+    val activeModelName: String = DEFAULT_MODEL,
     val apiKeys: List<String> = emptyList(),
-    val activeKeyIndex: Int = 0
+    val activeKeyIndex: Int = 0,
+    val isVerified: Boolean = false,
+    val verificationBanner: String = "",
+    val verificationDetail: String = ""
 ) {
     companion object {
-        const val DEFAULT_MODEL = "gemini-2.5-flash"
-        val SUPPORTED_MODELS = listOf(
-            "gemini-2.5-flash",
-            "gemini-2.5-flash-lite",
-            "gemini-2.0-flash"
+        const val DEFAULT_MODEL = "gemini-3.8-flash"
+        const val VERIFIED_BANNER_TEXT =
+            "Verified – Key is valid. Live voice is available (Gemini 3.8 Live)"
+
+        val MODEL_CHIPS = listOf(
+            ModelChipOption("3.8-flash", "gemini-3.8-flash"),
+            ModelChipOption("3.8-flash-lite", "gemini-3.8-flash-lite"),
+            ModelChipOption("3.5-flash-lite", "gemini-3.5-flash-lite"),
+            ModelChipOption("2.5-flash-lite", "gemini-2.5-flash-lite"),
+            ModelChipOption("2.5-pro", "gemini-2.5-pro")
         )
+
+        val SUPPORTED_MODELS = MODEL_CHIPS.map { it.fullName }
+
+        val FALLBACK_MODEL_PRIORITY = listOf(
+            "gemini-3.8-flash-lite",
+            "gemini-3.5-flash-lite",
+            "gemini-2.5-flash-lite"
+        )
+
+        fun shortModelName(fullModel: String): String =
+            fullModel.trim().removePrefix("models/").removePrefix("gemini-")
+
+        fun parseKeysInput(raw: String): List<String> =
+            raw.split(',', '\n', '\r', ';', ' ', '\t')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
     }
 }
+
+data class VerificationReport(
+    val validKeys: List<String>,
+    val removedInvalidCount: Int,
+    val rateLimitedKeysCount: Int,
+    val respondingModels: List<String>,
+    val primaryModel: String,
+    val activeModel: String,
+    val bannerText: String,
+    val detailText: String,
+    val isSuccess: Boolean
+)
 
 data class AgentTurn(
     val agent: AgentRole,

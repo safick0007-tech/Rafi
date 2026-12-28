@@ -6,33 +6,23 @@ import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.Base64
-import android.util.Log
 import com.example.data.AgentRole
 import com.example.data.AgentTurn
 import com.example.data.ArtifactCategory
 import com.example.data.ChatMessageDoc
 import com.example.data.KeyStatus
-import com.example.data.LocalSettingsStore
 import com.example.data.MeetingMode
 import com.example.data.ProjectDoc
 import com.example.data.TargetLanguage
+import com.example.data.VerificationReport
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
-import java.util.concurrent.TimeUnit
 import kotlin.math.max
 
-private const val TAG = "DirectGeminiClient"
-private const val GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 private const val IMAGE_GEN_MODEL = "gemini-2.5-flash-image"
 
 class MissingApiKeyException : IllegalStateException(
@@ -43,22 +33,16 @@ data class OrchestrationResult(
     val turns: List<AgentTurn>,
     val updatedMemorySummary: String,
     val usedKeyIndex: Int,
-    val rotatedFromIndex: Int? = null
+    val usedModel: String,
+    val rotatedMessage: String? = null
 )
 
 class MultiAgentOrchestrator(
-    private val settingsStore: LocalSettingsStore
+    private val router: GeminiRouter
 ) {
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .build()
-
-    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
-
-    private val _keyStatuses = MutableStateFlow<Map<String, KeyStatus>>(emptyMap())
-    val keyStatuses: StateFlow<Map<String, KeyStatus>> = _keyStatuses.asStateFlow()
+    val keyStatuses: StateFlow<Map<String, KeyStatus>> = router.keyStatuses
+    val activeModel: StateFlow<String> = router.activeModel
+    val routerStatus: StateFlow<String?> = router.routerStatus
 
     private val systemInstructionText = """
         You are CreatorCrew AI — a live multi-agent production studio for content creators.
@@ -191,7 +175,7 @@ class MultiAgentOrchestrator(
         val parts = JSONArray().put(
             JSONObject().put("text", "$header\n\nCREATOR (HOST): $userMessage")
         )
-        return callWithKeyRotation(parts, lockedAgent)
+        return routeStructuredTurn(parts, lockedAgent)
     }
 
     suspend fun auditThumbnail(
@@ -220,7 +204,7 @@ class MultiAgentOrchestrator(
                 )
             )
             .put(bitmapPart(scaled))
-        return callWithKeyRotation(parts, lockedAgent = null)
+        return routeStructuredTurn(parts, lockedAgent = null)
     }
 
     suspend fun auditVideoFrames(
@@ -252,85 +236,54 @@ class MultiAgentOrchestrator(
             parts.put(JSONObject().put("text", "Frame at $label:"))
             parts.put(bitmapPart(frame))
         }
-        return callWithKeyRotation(parts, lockedAgent = null)
+        return routeStructuredTurn(parts, lockedAgent = null)
     }
 
-    suspend fun generateSampleThumbnail(promptText: String): Bitmap = withContext(Dispatchers.IO) {
-        val keys = settingsStore.getApiKeys()
-        if (keys.isEmpty()) throw MissingApiKeyException()
-
-        val startIdx = settingsStore.getActiveKeyIndex().coerceIn(0, keys.lastIndex)
-        var lastError = "Thumbnail generation failed."
-
-        for (offset in keys.indices) {
-            val idx = (startIdx + offset) % keys.size
-            val apiKey = keys[idx]
-            val body = JSONObject().apply {
-                put(
-                    "contents",
-                    JSONArray().put(
-                        JSONObject().put(
-                            "parts",
-                            JSONArray().put(
-                                JSONObject().put(
-                                    "text",
-                                    "Generate a bold, high-CTR 16:9 YouTube thumbnail artwork with vivid studio lighting, clean focal subject, strong color contrast, uncluttered composition: $promptText"
-                                )
+    suspend fun generateSampleThumbnail(promptText: String): Bitmap {
+        val payload = JSONObject().apply {
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject().put(
+                        "parts",
+                        JSONArray().put(
+                            JSONObject().put(
+                                "text",
+                                "Generate a bold, high-CTR 16:9 YouTube thumbnail artwork with vivid studio lighting, clean focal subject, strong color contrast, uncluttered composition: $promptText"
                             )
                         )
                     )
                 )
-                put(
-                    "generationConfig",
-                    JSONObject().apply {
-                        put("responseModalities", JSONArray(listOf("TEXT", "IMAGE")))
-                    }
-                )
-            }
-
-            val req = Request.Builder()
-                .url("$GEMINI_BASE_URL/$IMAGE_GEN_MODEL:generateContent")
-                .addHeader("x-goog-api-key", apiKey)
-                .post(body.toString().toRequestBody(jsonMediaType))
-                .build()
-
-            client.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (resp.isSuccessful) {
-                    updateKeyStatus(apiKey, KeyStatus.ACTIVE)
-                    settingsStore.setActiveKeyIndex(idx)
-                    val bitmap = extractFirstImageBitmap(raw)
-                    if (bitmap != null) return@withContext bitmap
-                    lastError = "No image returned by model for this prompt."
-                } else if (resp.code == 429 || resp.code == 503) {
-                    updateKeyStatus(apiKey, KeyStatus.RATE_LIMITED)
-                    lastError = parseApiErrorMessage(raw, "Rate limit hit (${resp.code}).")
-                } else {
-                    val status = if (resp.code == 401 || resp.code == 403 || raw.contains("API_KEY_INVALID", ignoreCase = true)) {
-                        KeyStatus.INVALID
-                    } else {
-                        KeyStatus.READY
-                    }
-                    updateKeyStatus(apiKey, status)
-                    lastError = parseApiErrorMessage(raw, "HTTP ${resp.code}: Image generation unavailable on this free key.")
+            )
+            put(
+                "generationConfig",
+                JSONObject().apply {
+                    put("responseModalities", JSONArray(listOf("TEXT", "IMAGE")))
                 }
-            }
-        }
-        throw IllegalStateException(lastError)
+            )
+        }.toString()
+
+        val routeResult = router.executeGenerateContent(
+            payloadJson = payload,
+            overrideModels = listOf(IMAGE_GEN_MODEL, "gemini-2.0-flash-exp-image-generation")
+        )
+        return extractFirstImageBitmap(routeResult.rawBody)
+            ?: throw IllegalStateException("No image returned by model for this prompt.")
     }
 
-    private suspend fun callWithKeyRotation(
+    suspend fun verifyKeys(rawKeys: List<String>, primaryModel: String): VerificationReport =
+        router.verifyKeys(rawKeys, primaryModel)
+
+    fun clearRouterStatus() = router.clearRouterStatus()
+
+    fun resetHealthState() = router.resetHealthState()
+
+    fun clearKeyStatus(key: String) = router.clearKeyStatus(key)
+
+    private suspend fun routeStructuredTurn(
         parts: JSONArray,
         lockedAgent: AgentRole?
-    ): OrchestrationResult = withContext(Dispatchers.IO) {
-        val keys = settingsStore.getApiKeys()
-        if (keys.isEmpty()) throw MissingApiKeyException()
-
-        val model = settingsStore.settings.value.selectedModel
-        val startIdx = settingsStore.getActiveKeyIndex().coerceIn(0, keys.lastIndex)
-        var rotatedFrom: Int? = null
-        var lastError = "Unable to reach Gemini API."
-
+    ): OrchestrationResult {
         val payload = JSONObject().apply {
             put(
                 "system_instruction",
@@ -354,58 +307,15 @@ class MultiAgentOrchestrator(
             )
         }.toString()
 
-        for (offset in keys.indices) {
-            val idx = (startIdx + offset) % keys.size
-            val apiKey = keys[idx]
-            val request = Request.Builder()
-                .url("$GEMINI_BASE_URL/$model:generateContent")
-                .addHeader("x-goog-api-key", apiKey)
-                .post(payload.toRequestBody(jsonMediaType))
-                .build()
-
-            try {
-                client.newCall(request).execute().use { response ->
-                    val rawBody = response.body?.string().orEmpty()
-                    if (response.isSuccessful) {
-                        updateKeyStatus(apiKey, KeyStatus.ACTIVE)
-                        settingsStore.setActiveKeyIndex(idx)
-                        val jsonText = extractCandidateText(rawBody)
-                        return@withContext parseOrchestrationJson(
-                            jsonText = jsonText,
-                            lockedAgent = lockedAgent,
-                            usedKeyIndex = idx,
-                            rotatedFromIndex = rotatedFrom
-                        )
-                    }
-
-                    val errorMsg = parseApiErrorMessage(rawBody, "HTTP ${response.code}")
-                    lastError = errorMsg
-                    when {
-                        response.code == 429 || response.code == 503 || errorMsg.contains("quota", ignoreCase = true) -> {
-                            Log.w(TAG, "Key #$idx hit rate limit (${response.code}); rotating...")
-                            updateKeyStatus(apiKey, KeyStatus.RATE_LIMITED)
-                            if (rotatedFrom == null) rotatedFrom = idx
-                        }
-                        response.code == 400 && errorMsg.contains("API key", ignoreCase = true) ||
-                            response.code == 401 || response.code == 403 -> {
-                            Log.w(TAG, "Key #$idx rejected (${response.code}); trying next key...")
-                            updateKeyStatus(apiKey, KeyStatus.INVALID)
-                            if (rotatedFrom == null) rotatedFrom = idx
-                        }
-                        else -> {
-                            throw IllegalStateException("Gemini API error (${response.code}): $errorMsg")
-                        }
-                    }
-                }
-            } catch (e: IllegalStateException) {
-                throw e
-            } catch (e: Exception) {
-                lastError = e.localizedMessage ?: "Network error contacting Gemini API."
-                if (offset == keys.lastIndex) throw e
-            }
-        }
-
-        throw IllegalStateException("All ${keys.size} API key(s) failed or hit 429 rate limits: $lastError")
+        val routeResult = router.executeGenerateContent(payloadJson = payload)
+        val jsonText = extractCandidateText(routeResult.rawBody)
+        return parseOrchestrationJson(
+            jsonText = jsonText,
+            lockedAgent = lockedAgent,
+            usedKeyIndex = routeResult.usedKeyIndex,
+            usedModel = routeResult.usedModel,
+            rotatedMessage = routeResult.rotatedMessage
+        )
     }
 
     private fun extractCandidateText(rawResponse: String): String {
@@ -443,7 +353,8 @@ class MultiAgentOrchestrator(
         jsonText: String,
         lockedAgent: AgentRole?,
         usedKeyIndex: Int,
-        rotatedFromIndex: Int?
+        usedModel: String,
+        rotatedMessage: String?
     ): OrchestrationResult {
         val cleanJson = jsonText.trim()
             .removePrefix("```json")
@@ -489,34 +400,9 @@ class MultiAgentOrchestrator(
             turns = turns,
             updatedMemorySummary = memory,
             usedKeyIndex = usedKeyIndex,
-            rotatedFromIndex = rotatedFromIndex
+            usedModel = usedModel,
+            rotatedMessage = rotatedMessage
         )
-    }
-
-    private fun parseApiErrorMessage(raw: String, fallback: String): String =
-        try {
-            JSONObject(raw).optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
-                ?: fallback
-        } catch (_: Exception) {
-            fallback
-        }
-
-    private fun updateKeyStatus(key: String, status: KeyStatus) {
-        val next = _keyStatuses.value.toMutableMap()
-        if (status == KeyStatus.ACTIVE) {
-            // Demote previous active marker cleanly
-            next.entries.forEach { (k, v) ->
-                if (v == KeyStatus.ACTIVE) next[k] = KeyStatus.READY
-            }
-        }
-        next[key] = status
-        _keyStatuses.value = next
-    }
-
-    fun clearKeyStatus(key: String) {
-        val next = _keyStatuses.value.toMutableMap()
-        next.remove(key)
-        _keyStatuses.value = next
     }
 
     private fun bitmapPart(bitmap: Bitmap): JSONObject {

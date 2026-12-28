@@ -11,6 +11,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -63,7 +66,6 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -77,7 +79,6 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -91,10 +92,12 @@ import com.example.data.ProjectDoc
 import com.example.data.StudioSettings
 import com.example.data.TargetLanguage
 import com.example.data.ThumbnailGenState
+import com.example.data.VerificationReport
 import com.example.ui.theme.EditorPrimary
 import com.example.ui.theme.EndCallRed
 import com.example.ui.theme.FacebookPrimary
 import com.example.ui.theme.LiveGreen
+import com.example.ui.theme.ScriptPrimary
 import com.example.ui.theme.StudioDivider
 import com.example.ui.theme.StudioGlass
 import com.example.ui.theme.StudioGlassBorder
@@ -652,34 +655,38 @@ fun ProductionPackSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun StudioSettingsSheet(
     settings: StudioSettings,
     keyStatuses: Map<String, KeyStatus>,
-    onSave: (TargetLanguage, Boolean, MeetingMode, String, List<String>) -> Unit,
+    activeModel: String,
+    isVerifying: Boolean,
+    verificationReport: VerificationReport?,
+    onSaveAndVerify: (TargetLanguage, Boolean, MeetingMode, String, List<String>) -> Unit,
+    onClearKeys: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var language by remember(settings) { mutableStateOf(settings.preferredLanguage) }
     var voiceEnabled by remember(settings) { mutableStateOf(settings.voiceEnabled) }
     var defaultMode by remember(settings) { mutableStateOf(settings.defaultMode) }
-    var selectedModel by remember(settings) { mutableStateOf(settings.selectedModel) }
-    val apiKeys = remember(settings.apiKeys) {
-        mutableStateListOf<String>().apply { addAll(settings.apiKeys) }
+    var selectedModel by remember(settings.selectedModel) {
+        mutableStateOf(settings.selectedModel.ifBlank { StudioSettings.DEFAULT_MODEL })
     }
-    var newKeyInput by remember { mutableStateOf("") }
+    var keysText by remember(settings.apiKeys) {
+        mutableStateOf(settings.apiKeys.joinToString("\n"))
+    }
+    val parsedKeys = remember(keysText) {
+        StudioSettings.parseKeysInput(keysText)
+    }
 
-    fun addKeysFromInput() {
-        val parsed = newKeyInput
-            .split(',', '\n', ';', ' ')
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-        parsed.forEach { key ->
-            if (!apiKeys.contains(key)) apiKeys.add(key)
-        }
-        newKeyInput = ""
-    }
+    val showGreenBanner = verificationReport?.isSuccess == true ||
+        (verificationReport == null && settings.isVerified && settings.apiKeys.isNotEmpty())
+    val bannerTitle = verificationReport?.bannerText?.takeIf { it.isNotBlank() }
+        ?: settings.verificationBanner.ifBlank { StudioSettings.VERIFIED_BANNER_TEXT }
+    val bannerDetail = verificationReport?.detailText?.takeIf { it.isNotBlank() }
+        ?: settings.verificationDetail
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -695,13 +702,89 @@ fun StudioSettingsSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text("Studio Settings", style = MaterialTheme.typography.headlineSmall)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Studio Settings", style = MaterialTheme.typography.headlineSmall)
+                Surface(
+                    shape = CircleShape,
+                    color = ScriptPrimary.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, ScriptPrimary.copy(alpha = 0.4f))
+                ) {
+                    Text(
+                        text = "Dual Auto-Rotate",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = ScriptPrimary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
 
-            // Multi-Key Gemini API Pool Section
+            // 1. Top Green Verification Banner
+            if (showGreenBanner) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = LiveGreen.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, LiveGreen.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("verified_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = "Keys verified",
+                            tint = LiveGreen,
+                            modifier = Modifier
+                                .padding(top = 1.dp)
+                                .size(20.dp)
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = bannerTitle,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp
+                                ),
+                                color = LiveGreen
+                            )
+                            if (bannerDetail.isNotBlank()) {
+                                Text(
+                                    text = bannerDetail,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp),
+                                    color = TextPrimary.copy(alpha = 0.85f)
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (verificationReport != null && !verificationReport.isSuccess) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = EndCallRed.copy(alpha = 0.15f),
+                    border = BorderStroke(1.dp, EndCallRed.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = verificationReport.detailText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFFCA5A5),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    )
+                }
+            }
+
+            // 2. Multi-Key Input Box
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = StudioGlass,
-                border = BorderStroke(1.dp, FacebookPrimary.copy(alpha = 0.45f)),
+                border = BorderStroke(1.dp, StudioGlassBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -709,99 +792,112 @@ fun StudioSettingsSheet(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Key, contentDescription = null, tint = FacebookPrimary, modifier = Modifier.size(18.dp))
+                        Icon(
+                            Icons.Rounded.Key,
+                            contentDescription = null,
+                            tint = ScriptPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
                         Spacer(Modifier.width(8.dp))
-                        Column {
-                            Text("Gemini API Keys (Auto-Rotate on 429)", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
-                            Text("Paste one or multiple free keys separated by comma/line", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = newKeyInput,
-                            onValueChange = { newKeyInput = it },
-                            placeholder = { Text("AIza…", fontSize = 12.sp) },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("api_key_input")
-                        )
-                        Button(
-                            onClick = { addKeysFromInput() },
-                            enabled = newKeyInput.isNotBlank(),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = FacebookPrimary),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                            modifier = Modifier.testTag("add_api_key_button")
-                        ) {
-                            Icon(Icons.Rounded.Add, contentDescription = "Add key", modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(2.dp))
-                            Text("Add")
-                        }
-                    }
-
-                    if (apiKeys.isEmpty()) {
                         Text(
-                            text = "No API keys added yet. Keys are saved privately on this device only.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = ThumbnailPrimary
+                            text = "Gemini API Keys (Comma or New-Line Separated)",
+                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
+                            color = TextPrimary
                         )
-                    } else {
-                        apiKeys.forEachIndexed { idx, rawKey ->
-                            val status = keyStatuses[rawKey] ?: if (idx == settings.activeKeyIndex) KeyStatus.ACTIVE else KeyStatus.READY
-                            val statusColor = when (status) {
-                                KeyStatus.ACTIVE -> LiveGreen
-                                KeyStatus.RATE_LIMITED -> ThumbnailPrimary
-                                KeyStatus.INVALID -> EndCallRed
-                                KeyStatus.READY -> TextSecondary
-                            }
-                            val statusLabel = when (status) {
-                                KeyStatus.ACTIVE -> "ACTIVE"
-                                KeyStatus.RATE_LIMITED -> "429 WAIT"
-                                KeyStatus.INVALID -> "INVALID"
-                                KeyStatus.READY -> "BACKUP"
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = Color(0x22FFFFFF),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                    }
+
+                    OutlinedTextField(
+                        value = keysText,
+                        onValueChange = { keysText = it },
+                        placeholder = {
+                            Text(
+                                text = "AIzaSy...\nAIzaSy...\nAIzaSy...",
+                                fontSize = 12.sp,
+                                color = TextMuted
+                            )
+                        },
+                        minLines = 3,
+                        maxLines = 5,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("api_keys_textarea")
+                    )
+
+                    // 3. Active Keys Status Pill
+                    val activeCount = parsedKeys.size
+                    val pillColor = if (activeCount > 0) LiveGreen else ThumbnailPrimary
+                    val pillLabel = when (activeCount) {
+                        0 -> "0 Gemini Keys • Paste keys above to enable auto-rotation"
+                        1 -> "1 Gemini Key Active • Auto-Rotation Ready"
+                        else -> "$activeCount Gemini Keys Active • Auto-Rotation Ready"
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = pillColor.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, pillColor.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("active_keys_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(pillColor)
+                            )
+                            Text(
+                                text = pillLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = pillColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // Compact masked health chips for saved keys
+                    if (settings.apiKeys.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            settings.apiKeys.forEachIndexed { idx, rawKey ->
+                                val status = keyStatuses[rawKey]
+                                    ?: if (idx == settings.activeKeyIndex) KeyStatus.ACTIVE else KeyStatus.READY
+                                val dotColor = when (status) {
+                                    KeyStatus.ACTIVE -> LiveGreen
+                                    KeyStatus.RATE_LIMITED -> ThumbnailPrimary
+                                    KeyStatus.INVALID -> EndCallRed
+                                    KeyStatus.READY -> TextSecondary
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color(0x1EFFFFFF),
+                                    border = BorderStroke(1.dp, dotColor.copy(alpha = 0.4f))
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(statusColor)
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Key #${idx + 1} • ${ApiKeyEntry(rawKey).masked()}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = TextPrimary,
-                                            fontWeight = FontWeight.Medium
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(dotColor)
                                         )
                                         Text(
-                                            text = statusLabel,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                            color = statusColor
-                                        )
-                                    }
-                                    IconButton(onClick = { apiKeys.removeAt(idx) }) {
-                                        Icon(
-                                            Icons.Rounded.Delete,
-                                            contentDescription = "Remove API key",
-                                            tint = EndCallRed.copy(alpha = 0.85f),
-                                            modifier = Modifier.size(18.dp)
+                                            text = "Key #${idx + 1} (${ApiKeyEntry(rawKey).masked()})",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            color = TextPrimary
                                         )
                                     }
                                 }
@@ -813,9 +909,14 @@ fun StudioSettingsSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Rounded.Security, contentDescription = null, tint = LiveGreen, modifier = Modifier.size(13.dp))
+                        Icon(
+                            Icons.Rounded.Security,
+                            contentDescription = null,
+                            tint = LiveGreen,
+                            modifier = Modifier.size(13.dp)
+                        )
                         Text(
-                            text = "100% local device storage. No login or cloud account required.",
+                            text = "Saved privately on this device. No login or cloud server required.",
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp),
                             color = TextSecondary
                         )
@@ -823,16 +924,147 @@ fun StudioSettingsSheet(
                 }
             }
 
-            Text("Gemini Model", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(StudioSettings.SUPPORTED_MODELS) { model ->
-                    FilterChip(
-                        selected = selectedModel == model,
-                        onClick = { selectedModel = model },
-                        label = { Text(model, fontSize = 11.sp, maxLines = 1) }
+            // 4. Gemini Model Selector & Quick-Select Chips
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = StudioGlass,
+                border = BorderStroke(1.dp, StudioGlassBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = selectedModel,
+                        onValueChange = { selectedModel = it.trim() },
+                        label = {
+                            Text(
+                                text = "Gemini Model Name (default: gemini-3.8-flash)",
+                                fontSize = 12.sp
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("model_name_input")
+                    )
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        StudioSettings.MODEL_CHIPS.forEach { option ->
+                            val isSelected = selectedModel.equals(option.fullName, ignoreCase = true)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSelected) ScriptPrimary.copy(alpha = 0.20f) else Color(0x18FFFFFF),
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) ScriptPrimary else StudioGlassBorder
+                                ),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("model_chip_${option.shortLabel}")
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { selectedModel = option.fullName }
+                            ) {
+                                Text(
+                                    text = option.shortLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = if (isSelected) ScriptPrimary else TextPrimary,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "Auto-fallback order: ${StudioSettings.shortModelName(selectedModel.ifBlank { StudioSettings.DEFAULT_MODEL })} → 3.8-flash-lite → 3.5-flash-lite → 2.5-flash-lite" +
+                            if (activeModel.isNotBlank() && !activeModel.equals(selectedModel, ignoreCase = true)) {
+                                "\nCurrently routing via: ${StudioSettings.shortModelName(activeModel)}"
+                            } else {
+                                ""
+                            },
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp, lineHeight = 14.sp),
+                        color = TextSecondary
                     )
                 }
             }
+
+            // 5. Bottom Primary Action Row: Cyan "Save & Verify [N] Gemini Keys" + Dark "Clear"
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = {
+                        onSaveAndVerify(
+                            language,
+                            voiceEnabled,
+                            defaultMode,
+                            selectedModel.ifBlank { StudioSettings.DEFAULT_MODEL },
+                            parsedKeys
+                        )
+                    },
+                    enabled = !isVerifying,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ScriptPrimary,
+                        contentColor = Color(0xFF07111A)
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .testTag("save_verify_keys_button")
+                ) {
+                    if (isVerifying) {
+                        CircularProgressIndicator(
+                            color = Color(0xFF07111A),
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Verifying…", fontWeight = FontWeight.Bold, maxLines = 1)
+                    } else {
+                        val n = parsedKeys.size
+                        val keyWord = if (n == 1) "Key" else "Keys"
+                        Text(
+                            text = "Save & Verify $n Gemini $keyWord",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        keysText = ""
+                        onClearKeys()
+                    },
+                    enabled = !isVerifying,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, StudioGlassBorder),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = Color(0xFF141824),
+                        contentColor = TextPrimary
+                    ),
+                    modifier = Modifier
+                        .height(50.dp)
+                        .testTag("clear_keys_button")
+                ) {
+                    Text("Clear", fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            HorizontalDivider(color = StudioDivider)
 
             Text("Language", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -862,11 +1094,20 @@ fun StudioSettingsSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, tint = FacebookPrimary, modifier = Modifier.size(20.dp))
+                    Icon(
+                        Icons.Rounded.RecordVoiceOver,
+                        contentDescription = null,
+                        tint = FacebookPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
                     Spacer(Modifier.width(8.dp))
                     Column {
                         Text("Spoken Agent Voices", style = MaterialTheme.typography.titleSmall)
-                        Text("6 tuned personas (3 Female, 3 Male)", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        Text(
+                            "6 tuned personas (3 Female, 3 Male)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
                     }
                 }
                 Switch(checked = voiceEnabled, onCheckedChange = { voiceEnabled = it })
@@ -896,22 +1137,6 @@ fun StudioSettingsSheet(
                         }
                     }
                 }
-            }
-
-            Button(
-                onClick = {
-                    if (newKeyInput.isNotBlank()) addKeysFromInput()
-                    onSave(language, voiceEnabled, defaultMode, selectedModel, apiKeys.toList())
-                    onDismiss()
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = FacebookPrimary),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .testTag("save_settings_button")
-            ) {
-                Text("Save Settings", fontWeight = FontWeight.Bold)
             }
         }
     }
