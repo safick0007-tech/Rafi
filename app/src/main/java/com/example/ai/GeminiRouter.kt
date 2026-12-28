@@ -73,6 +73,10 @@ class GeminiRouter(
         _routerStatus.value = null
     }
 
+    fun setRouterStatus(message: String?) {
+        _routerStatus.value = message
+    }
+
     fun resetHealthState() {
         invalidKeyCooldowns.clear()
         keyModelCooldowns.clear()
@@ -95,7 +99,9 @@ class GeminiRouter(
      */
     suspend fun executeGenerateContent(
         payloadJson: String,
-        overrideModels: List<String>? = null
+        overrideModels: List<String>? = null,
+        updateActiveModel: Boolean = true,
+        quietStatus: Boolean = false
     ): GeminiRouteResult = withContext(Dispatchers.IO) {
         val keys = settingsStore.getApiKeys()
         if (keys.isEmpty()) throw MissingApiKeyException()
@@ -146,11 +152,13 @@ class GeminiRouter(
                             keyModelCooldowns.remove(cooldownKey(apiKey, model))
                             invalidKeyCooldowns.remove(apiKey)
                             updateKeyStatus(apiKey, KeyStatus.ACTIVE)
-                            settingsStore.setActiveRoute(keyIdx, model)
-                            _activeModel.value = model
+                            if (updateActiveModel) {
+                                settingsStore.setActiveRoute(keyIdx, model)
+                                _activeModel.value = model
+                            }
 
                             val switched = anyRotationHappened || keyIdx != startKeyIdx || modelIdx > 0
-                            val statusNote = if (switched) {
+                            val statusNote = if (switched && !quietStatus) {
                                 "Switched to Key #${keyIdx + 1} • ${StudioSettings.shortModelName(model)}"
                             } else {
                                 null
@@ -175,14 +183,18 @@ class GeminiRouter(
                                 anyRotationHappened = true
                                 allKeysRateLimitedForModel = false
                                 shouldAdvanceModel = true
-                                _routerStatus.value = "Switched model from ${StudioSettings.shortModelName(model)}…"
+                                if (!quietStatus) {
+                                    _routerStatus.value = "Switched model from ${StudioSettings.shortModelName(model)}…"
+                                }
                             }
                             response.code == 503 -> {
                                 Log.w(ROUTER_TAG, "Model $model overloaded (503); rotating to next model.")
                                 anyRotationHappened = true
                                 allKeysRateLimitedForModel = false
                                 shouldAdvanceModel = true
-                                _routerStatus.value = "Model busy • rotating from ${StudioSettings.shortModelName(model)}…"
+                                if (!quietStatus) {
+                                    _routerStatus.value = "Model busy • rotating from ${StudioSettings.shortModelName(model)}…"
+                                }
                             }
                             response.code == 429 || errorMsg.contains("quota", ignoreCase = true) ||
                                 errorMsg.contains("RESOURCE_EXHAUSTED", ignoreCase = true) -> {

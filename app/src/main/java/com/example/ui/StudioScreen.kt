@@ -120,6 +120,10 @@ fun StudioScreen(
         }
     }
 
+    var lastPartialTranscript by remember { mutableStateOf("") }
+    var hasSubmittedSession by remember { mutableStateOf(false) }
+    var didRetryBusy by remember { mutableStateOf(false) }
+
     val speechRecognizer = remember(context) {
         if (SpeechRecognizer.isRecognitionAvailable(context)) {
             SpeechRecognizer.createSpeechRecognizer(context)
@@ -128,54 +132,29 @@ fun StudioScreen(
         }
     }
 
-    DisposableEffect(speechRecognizer) {
-        speechRecognizer?.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {
-                viewModel.setListening(true)
-            }
-            override fun onBeginningOfSpeech() = Unit
-            override fun onRmsChanged(rmsdB: Float) = Unit
-            override fun onBufferReceived(buffer: ByteArray?) = Unit
-            override fun onEndOfSpeech() {
-                viewModel.setListening(false)
-            }
-            override fun onError(error: Int) {
-                viewModel.setListening(false)
-            }
-            override fun onResults(results: Bundle?) {
-                viewModel.setListening(false)
-                val spoken = results
-                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()
-                    ?.trim()
-                if (!spoken.isNullOrEmpty()) {
-                    viewModel.sendUserMessage(spoken)
-                }
-            }
-            override fun onPartialResults(partialResults: Bundle?) {
-                val partial = partialResults
-                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()
-                if (!partial.isNullOrEmpty()) {
-                    draftMessage = partial
-                }
-            }
-            override fun onEvent(eventType: Int, params: Bundle?) = Unit
-        })
-        onDispose {
-            try {
-                speechRecognizer?.destroy()
-            } catch (_: Exception) {
-                // Safe destroy
-            }
-        }
+    fun submitVoiceTranscript(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty() || hasSubmittedSession) return
+        hasSubmittedSession = true
+        lastPartialTranscript = ""
+        draftMessage = ""
+        viewModel.beepSilencer.scheduleRestoreAfter(320L)
+        viewModel.sendUserMessage(clean)
     }
 
     fun startVoiceCapture() {
         val recognizer = speechRecognizer ?: run {
-            viewModel.sendUserMessage(draftMessage.ifBlank { return })
+            viewModel.sendUserMessage(draftMessage.ifBlank {
+                viewModel.showToast("Speech recognition unavailable on this device")
+                return
+            })
             return
         }
+        // Stop any speaking agent immediately so mic never picks up echo
+        viewModel.interruptSpeechOnly()
+        hasSubmittedSession = false
+        lastPartialTranscript = ""
+
         val langTag = when (settings.preferredLanguage) {
             TargetLanguage.BN -> "bn-BD"
             TargetLanguage.EN -> "en-US"
@@ -184,13 +163,22 @@ fun StudioScreen(
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 850L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 450L)
         }
         try {
+            // Suppress Android's system mic start beep cleanly
+            viewModel.beepSilencer.muteBrieflyForMicEvent(950L)
+            recognizer.cancel()
             recognizer.startListening(intent)
         } catch (_: Exception) {
+            viewModel.beepSilencer.forceRestore()
             viewModel.setListening(false)
+            viewModel.showToast("Couldn't start mic — tap again")
         }
     }
 
@@ -199,6 +187,103 @@ fun StudioScreen(
     ) { granted ->
         hasAudioPermission = granted
         if (granted) startVoiceCapture()
+    }
+
+    DisposableEffect(speechRecognizer) {
+        speechRecognizer?.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                didRetryBusy = false
+                viewModel.setListening(true)
+                // Restore audio right after start chime window completes
+                viewModel.beepSilencer.scheduleRestoreAfter(180L)
+            }
+
+            override fun onBeginningOfSpeech() {
+                viewModel.beepSilencer.forceRestore()
+            }
+
+            override fun onRmsChanged(rmsdB: Float) = Unit
+            override fun onBufferReceived(buffer: ByteArray?) = Unit
+
+            override fun onEndOfSpeech() {
+                // Briefly suppress Android's stop-listening chime
+                viewModel.beepSilencer.muteBrieflyForMicEvent(380L)
+                viewModel.setListening(false)
+            }
+
+            override fun onError(error: Int) {
+                viewModel.setListening(false)
+                // Never drop spoken words if partial transcription already captured speech!
+                if (lastPartialTranscript.isNotBlank() && !hasSubmittedSession) {
+                    submitVoiceTranscript(lastPartialTranscript)
+                    return
+                }
+                viewModel.beepSilencer.scheduleRestoreAfter(220L)
+                when (error) {
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
+                        if (!didRetryBusy) {
+                            didRetryBusy = true
+                            try {
+                                speechRecognizer.cancel()
+                            } catch (_: Exception) {
+                                // Safe cancel
+                            }
+                            viewModel.beepSilencer.forceRestore()
+                            viewModel.showToast("Mic resetting — please tap once more")
+                        }
+                    }
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
+                        audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                    SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> {
+                        viewModel.showToast("Voice needs internet — check connection")
+                    }
+                    SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                        viewModel.showToast("Didn't catch that — tap Mic & speak clearly")
+                    }
+                    SpeechRecognizer.ERROR_AUDIO -> {
+                        viewModel.showToast("Mic audio busy — try again")
+                    }
+                    else -> Unit
+                }
+            }
+
+            override fun onResults(results: Bundle?) {
+                viewModel.setListening(false)
+                val finalSpoken = results
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                    ?.trim()
+                val bestText = if (!finalSpoken.isNullOrEmpty()) finalSpoken else lastPartialTranscript.trim()
+                if (bestText.isNotEmpty()) {
+                    submitVoiceTranscript(bestText)
+                } else {
+                    viewModel.beepSilencer.scheduleRestoreAfter(200L)
+                    viewModel.showToast("Didn't catch that — tap Mic & speak clearly")
+                }
+            }
+
+            override fun onPartialResults(partialResults: Bundle?) {
+                val partial = partialResults
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                    ?.trim()
+                if (!partial.isNullOrEmpty()) {
+                    lastPartialTranscript = partial
+                    draftMessage = partial
+                }
+            }
+
+            override fun onEvent(eventType: Int, params: Bundle?) = Unit
+        })
+        onDispose {
+            viewModel.beepSilencer.forceRestore()
+            try {
+                speechRecognizer?.destroy()
+            } catch (_: Exception) {
+                // Safe destroy
+            }
+        }
     }
 
     LaunchedEffect(statusToast) {
@@ -289,6 +374,7 @@ fun StudioScreen(
                 isCameraOn = isCameraOn && hasCameraPermission,
                 onMicClick = {
                     if (isListening) {
+                        viewModel.beepSilencer.muteBrieflyForMicEvent(380L)
                         speechRecognizer?.stopListening()
                         viewModel.setListening(false)
                     } else if (hasAudioPermission) {
@@ -307,6 +393,7 @@ fun StudioScreen(
                 onUploadClick = { showUpload = true },
                 onFilesClick = { showFiles = true },
                 onEndClick = {
+                    viewModel.beepSilencer.forceRestore()
                     speechRecognizer?.cancel()
                     viewModel.interruptOrEndCall()
                 }

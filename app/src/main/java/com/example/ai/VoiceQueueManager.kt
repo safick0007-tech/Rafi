@@ -1,88 +1,71 @@
 package com.example.ai
 
 import android.content.Context
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
-import android.speech.tts.Voice
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
+import android.os.Build
+import android.util.Base64
 import android.util.Log
 import com.example.data.AgentRole
 import com.example.data.AgentTurn
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
-import java.util.Locale
-import java.util.UUID
-import kotlin.coroutines.resume
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.max
+import kotlin.math.min
 
-private const val TAG = "VoiceQueueManager"
+private const val VOICE_TAG = "GeminiVoiceQueue"
+private const val DEFAULT_PCM_RATE = 24_000
+private const val WRITE_CHUNK_BYTES = 4096
 
-class VoiceQueueManager(context: Context) {
+private data class DecodedPcmAudio(
+    val pcmBytes: ByteArray,
+    val sampleRateHz: Int
+)
+
+/**
+ * 100% Google Gemini TTS Audio Engine.
+ * Zero Android phone TextToSpeech fallback — plays authentic Gemini prebuilt voices
+ * (3 female, 3 male) directly via AudioTrack with pipelined prefetching for instant turn-taking.
+ */
+class VoiceQueueManager(
+    context: Context,
+    private val router: GeminiRouter,
+    private val beepSilencer: MicBeepSilencer
+) {
     private val appContext = context.applicationContext
-    @Volatile private var isReady = false
-    @Volatile private var isReleased = false
-    private var tts: TextToSpeech? = null
-    private val femaleVoicePool = mutableListOf<Voice>()
-    private val maleVoicePool = mutableListOf<Voice>()
-    private val bengaliLocale = Locale("bn", "BD")
-    private val bengaliFallbackLocale = Locale("bn", "IN")
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
-    init {
-        try {
-            tts = TextToSpeech(appContext) { status ->
-                if (status == TextToSpeech.SUCCESS && !isReleased) {
-                    isReady = true
-                    indexVoices()
-                } else {
-                    Log.w(TAG, "TextToSpeech init status=$status")
-                }
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Unable to initialize TextToSpeech", e)
-        }
-    }
+    @Volatile private var activeTrack: AudioTrack? = null
+    @Volatile private var playbackStopped = false
+    @Volatile private var lastWorkingTtsModel: String? = null
 
-    private fun indexVoices() {
-        val engine = tts ?: return
-        try {
-            val allVoices = engine.voices.orEmpty()
-                .filter { it.locale.language == "en" || it.locale.language == "bn" }
-            allVoices.forEach { voice ->
-                val name = voice.name.lowercase()
-                val looksFemale = name.contains("female") || name.contains("sfg") ||
-                    name.contains("f-") || name.contains("iob") || name.contains("tpd")
-                val looksMale = name.contains("male") || name.contains("iom") ||
-                    name.contains("m-") || name.contains("tpc") || name.contains("rjs")
-                when {
-                    looksFemale -> femaleVoicePool.add(voice)
-                    looksMale -> maleVoicePool.add(voice)
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to enumerate TTS voices", e)
-        }
-    }
+    private var audioFocusRequest: AudioFocusRequest? = null
 
-    private fun selectLocaleFor(language: String): Locale {
-        val engine = tts ?: return Locale.US
-        if (language == "BN") {
-            val bdCheck = engine.isLanguageAvailable(bengaliLocale)
-            if (bdCheck >= TextToSpeech.LANG_AVAILABLE) return bengaliLocale
-            val inCheck = engine.isLanguageAvailable(bengaliFallbackLocale)
-            if (inCheck >= TextToSpeech.LANG_AVAILABLE) return bengaliFallbackLocale
-        }
-        return Locale.US
-    }
+    private val baseTtsModels = listOf(
+        "gemini-3.8-flash-tts",
+        "gemini-2.5-flash-preview-tts",
+        "gemini-2.5-pro-preview-tts"
+    )
 
-    private fun selectVoiceFor(role: AgentRole, locale: Locale): Voice? {
-        val pool = if (role.prefersFemaleVoice) femaleVoicePool else maleVoicePool
-        val langMatch = pool.filter { it.locale.language == locale.language }
-        if (langMatch.isNotEmpty()) {
-            val idx = role.ordinal % langMatch.size
-            return langMatch[idx]
+    private fun orderedTtsModels(): List<String> {
+        val cached = lastWorkingTtsModel
+        return if (cached != null) {
+            (listOf(cached) + baseTtsModels).distinct()
+        } else {
+            baseTtsModels
         }
-        return null
     }
 
     suspend fun speakTurnsSequentially(
@@ -91,98 +74,330 @@ class VoiceQueueManager(context: Context) {
         onActiveTurn: (AgentTurn) -> Unit,
         onAllDone: () -> Unit
     ) {
+        if (turns.isEmpty()) {
+            onAllDone()
+            return
+        }
+        playbackStopped = false
+
         try {
-            for (turn in turns) {
-                onActiveTurn(turn)
-                if (voiceEnabled && isReady && !isReleased) {
-                    speakSingleTurn(turn)
-                } else {
-                    // Readable pacing when voice output is muted or TTS unavailable
+            if (!voiceEnabled) {
+                for (turn in turns) {
+                    onActiveTurn(turn)
                     val readDuration = (turn.text.length * 36L).coerceIn(1800L, 4800L)
                     delay(readDuration)
+                }
+                return
+            }
+
+            coroutineScope {
+                var currentFetch: Deferred<DecodedPcmAudio?> = async(Dispatchers.IO) {
+                    fetchGeminiAudio(turns.first())
+                }
+
+                for (i in turns.indices) {
+                    if (!isActive || playbackStopped) break
+                    val turn = turns[i]
+                    onActiveTurn(turn)
+
+                    // Pipeline: fetch the NEXT agent's Gemini voice while current turn is downloading/playing
+                    val audio = try {
+                        currentFetch.await()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(VOICE_TAG, "Gemini TTS fetch error for ${turn.agent.displayName}", e)
+                        null
+                    }
+
+                    val nextFetch: Deferred<DecodedPcmAudio?>? = if (i + 1 < turns.size && isActive && !playbackStopped) {
+                        async(Dispatchers.IO) { fetchGeminiAudio(turns[i + 1]) }
+                    } else {
+                        null
+                    }
+
+                    if (audio != null && audio.pcmBytes.isNotEmpty() && !playbackStopped) {
+                        playPcmAudio(audio)
+                    } else if (!playbackStopped) {
+                        // Never use phone TTS fallback — keep subtle caption pacing only
+                        router.setRouterStatus("Gemini voice busy • showing caption")
+                        val readDuration = (turn.text.length * 34L).coerceIn(1600L, 4200L)
+                        delay(readDuration)
+                    }
+
+                    if (nextFetch != null) {
+                        currentFetch = nextFetch
+                    }
                 }
             }
         } catch (e: CancellationException) {
             stop()
             throw e
         } finally {
+            abandonAudioFocus()
             onAllDone()
         }
     }
 
-    private suspend fun speakSingleTurn(turn: AgentTurn) = withContext(Dispatchers.Main) {
-        val engine = tts ?: return@withContext
-        val utteranceId = "cc_${turn.agent.id}_${UUID.randomUUID()}"
-        val locale = selectLocaleFor(turn.language)
-        try {
-            engine.language = locale
-            selectVoiceFor(turn.agent, locale)?.let { engine.voice = it }
-            engine.setPitch(turn.agent.ttsPitch)
-            engine.setSpeechRate(turn.agent.ttsRate)
+    private suspend fun fetchGeminiAudio(turn: AgentTurn): DecodedPcmAudio? {
+        val cleanSpoken = sanitizeForSpeech(turn.text)
+        if (cleanSpoken.isBlank()) return null
+
+        val prompt = buildTtsPrompt(turn.agent, cleanSpoken, turn.language)
+        val payload = JSONObject().apply {
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject().put(
+                        "parts",
+                        JSONArray().put(JSONObject().put("text", prompt))
+                    )
+                )
+            )
+            put(
+                "generationConfig",
+                JSONObject().apply {
+                    put("responseModalities", JSONArray(listOf("AUDIO")))
+                    put(
+                        "speechConfig",
+                        JSONObject().put(
+                            "voiceConfig",
+                            JSONObject().put(
+                                "prebuiltVoiceConfig",
+                                JSONObject().put("voiceName", turn.agent.geminiVoiceName)
+                            )
+                        )
+                    )
+                }
+            )
+        }.toString()
+
+        return try {
+            val result = router.executeGenerateContent(
+                payloadJson = payload,
+                overrideModels = orderedTtsModels(),
+                updateActiveModel = false,
+                quietStatus = true
+            )
+            lastWorkingTtsModel = result.usedModel
+            extractPcmAudio(result.rawBody)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Unable to apply persona voice config for ${turn.agent.displayName}", e)
+            Log.w(VOICE_TAG, "All Gemini TTS attempts failed: ${e.message}")
+            null
+        }
+    }
+
+    private fun buildTtsPrompt(agent: AgentRole, text: String, language: String): String {
+        val langHint = if (language == "BN") "Bengali" else "English"
+        return "Read the following $langHint line aloud naturally in a ${agent.ttsStyleCue} tone. Output only the spoken words:\n$text"
+    }
+
+    private fun sanitizeForSpeech(raw: String): String =
+        raw.replace(Regex("[*_`#~]+"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+    private fun extractPcmAudio(rawResponse: String): DecodedPcmAudio? {
+        val root = JSONObject(rawResponse)
+        val candidates = root.optJSONArray("candidates") ?: return null
+        val parts = candidates.optJSONObject(0)
+            ?.optJSONObject("content")
+            ?.optJSONArray("parts") ?: return null
+
+        for (i in 0 until parts.length()) {
+            val part = parts.optJSONObject(i) ?: continue
+            val inline = part.optJSONObject("inlineData") ?: part.optJSONObject("inline_data") ?: continue
+            val b64 = inline.optString("data")
+            if (b64.isBlank()) continue
+
+            val mime = inline.optString("mimeType").ifBlank { inline.optString("mime_type") }
+            val rate = parseSampleRate(mime)
+            val decoded = Base64.decode(b64, Base64.DEFAULT)
+            val pcm = stripWavHeaderIfPresent(decoded)
+            if (pcm.isNotEmpty()) {
+                return DecodedPcmAudio(pcmBytes = pcm, sampleRateHz = rate)
+            }
+        }
+        return null
+    }
+
+    private fun parseSampleRate(mimeType: String): Int {
+        val match = Regex("rate=(\\d+)").find(mimeType)
+        return match?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceIn(8_000, 48_000)
+            ?: DEFAULT_PCM_RATE
+    }
+
+    private fun stripWavHeaderIfPresent(bytes: ByteArray): ByteArray {
+        if (bytes.size > 44 &&
+            bytes[0] == 'R'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() &&
+            bytes[3] == 'F'.code.toByte()
+        ) {
+            // Find "data" chunk cleanly in case extra WAV metadata chunks exist
+            var idx = 12
+            while (idx + 8 <= bytes.size) {
+                if (bytes[idx] == 'd'.code.toByte() &&
+                    bytes[idx + 1] == 'a'.code.toByte() &&
+                    bytes[idx + 2] == 't'.code.toByte() &&
+                    bytes[idx + 3] == 'a'.code.toByte()
+                ) {
+                    val dataStart = idx + 8
+                    if (dataStart < bytes.size) {
+                        return bytes.copyOfRange(dataStart, bytes.size)
+                    }
+                    break
+                }
+                val chunkSize = (bytes[idx + 4].toInt() and 0xFF) or
+                    ((bytes[idx + 5].toInt() and 0xFF) shl 8) or
+                    ((bytes[idx + 6].toInt() and 0xFF) shl 16) or
+                    ((bytes[idx + 7].toInt() and 0xFF) shl 24)
+                idx += 8 + max(0, chunkSize)
+            }
+            return bytes.copyOfRange(44, bytes.size)
+        }
+        return bytes
+    }
+
+    private suspend fun playPcmAudio(audio: DecodedPcmAudio) = withContext(Dispatchers.IO) {
+        if (playbackStopped) return@withContext
+
+        // Guarantee speaker is unmuted right before Gemini voice plays
+        beepSilencer.forceRestore()
+        requestAudioFocus()
+
+        val evenLength = audio.pcmBytes.size - (audio.pcmBytes.size % 2)
+        if (evenLength <= 0) return@withContext
+
+        val minBuf = AudioTrack.getMinBufferSize(
+            audio.sampleRateHz,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(WRITE_CHUNK_BYTES * 2)
+
+        val attributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+
+        val format = AudioFormat.Builder()
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .setSampleRate(audio.sampleRateHz)
+            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+            .build()
+
+        val track = try {
+            AudioTrack.Builder()
+                .setAudioAttributes(attributes)
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(minBuf)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+        } catch (e: Exception) {
+            Log.e(VOICE_TAG, "Failed to create AudioTrack", e)
+            return@withContext
         }
 
-        suspendCancellableCoroutine<Unit> { continuation ->
-            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(id: String?) = Unit
-                override fun onDone(id: String?) {
-                    if (id == utteranceId && continuation.isActive) {
-                        continuation.resume(Unit)
-                    }
-                }
-
-                @Deprecated("Deprecated in Java")
-                override fun onError(id: String?) {
-                    if (id == utteranceId && continuation.isActive) {
-                        continuation.resume(Unit)
-                    }
-                }
-
-                override fun onError(id: String?, errorCode: Int) {
-                    if (id == utteranceId && continuation.isActive) {
-                        continuation.resume(Unit)
-                    }
-                }
-            })
-
-            val queued = engine.speak(
-                turn.text,
-                TextToSpeech.QUEUE_FLUSH,
-                null,
-                utteranceId
-            )
-            if (queued != TextToSpeech.SUCCESS && continuation.isActive) {
-                continuation.resume(Unit)
+        activeTrack = track
+        try {
+            track.play()
+            var offset = 0
+            while (offset < evenLength && currentCoroutineContext().isActive && !playbackStopped) {
+                val len = min(WRITE_CHUNK_BYTES, evenLength - offset)
+                val written = track.write(audio.pcmBytes, offset, len)
+                if (written <= 0) break
+                offset += written
             }
 
-            continuation.invokeOnCancellation {
-                try {
-                    engine.stop()
-                } catch (_: Exception) {
-                    // Ignore stop failures on teardown
+            // Wait smoothly for buffered tail frames to finish so the final word isn't clipped
+            if (currentCoroutineContext().isActive && !playbackStopped) {
+                val totalFrames = (offset / 2).toLong()
+                val maxWaitMs = ((totalFrames * 1000L) / audio.sampleRateHz.toLong()) + 400L
+                val deadline = System.currentTimeMillis() + maxWaitMs.coerceAtMost(8_000L)
+                while (currentCoroutineContext().isActive && !playbackStopped && System.currentTimeMillis() < deadline) {
+                    val head = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                    if (head >= totalFrames) break
+                    delay(35L)
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(VOICE_TAG, "AudioTrack playback error", e)
+        } finally {
+            try {
+                track.pause()
+                track.flush()
+                track.release()
+            } catch (_: Exception) {
+                // Safe teardown
+            }
+            if (activeTrack === track) {
+                activeTrack = null
+            }
+        }
+    }
+
+    private fun requestAudioFocus() {
+        try {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(attrs)
+                    .setOnAudioFocusChangeListener { }
+                    .build()
+                audioFocusRequest = req
+                audioManager.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.requestAudioFocus(
+                    null,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                )
+            }
+        } catch (_: Exception) {
+            // Best-effort focus
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+                audioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.abandonAudioFocus(null)
+            }
+        } catch (_: Exception) {
+            // Safe abandon
         }
     }
 
     fun stop() {
-        try {
-            tts?.stop()
-        } catch (_: Exception) {
-            // Safe stop
+        playbackStopped = true
+        val track = activeTrack
+        activeTrack = null
+        if (track != null) {
+            try {
+                track.pause()
+                track.flush()
+                track.stop()
+            } catch (_: Exception) {
+                // Safe interrupt
+            }
         }
+        abandonAudioFocus()
     }
 
     fun release() {
-        isReleased = true
-        isReady = false
-        try {
-            tts?.stop()
-            tts?.shutdown()
-        } catch (_: Exception) {
-            // Safe shutdown
-        }
-        tts = null
+        stop()
+        beepSilencer.forceRestore()
     }
 }

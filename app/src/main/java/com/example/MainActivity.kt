@@ -9,6 +9,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.ai.GeminiRouter
+import com.example.ai.MicBeepSilencer
 import com.example.ai.MultiAgentOrchestrator
 import com.example.ai.VoiceQueueManager
 import com.example.data.CreatorCrewDatabase
@@ -34,10 +35,13 @@ class MainActivity : ComponentActivity() {
                             val settingsStore = LocalSettingsStore(app)
                             val repository = LocalStudioRepository(db.studioDao(), settingsStore)
                             val geminiRouter = GeminiRouter(settingsStore)
+                            val beepSilencer = MicBeepSilencer(app)
+                            val voiceQueue = VoiceQueueManager(app, geminiRouter, beepSilencer)
                             StudioViewModel(
                                 repository = repository,
                                 orchestrator = MultiAgentOrchestrator(geminiRouter),
-                                voiceQueue = VoiceQueueManager(app)
+                                voiceQueue = voiceQueue,
+                                beepSilencer = beepSilencer
                             )
                         }
                     }

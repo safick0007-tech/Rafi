@@ -44,6 +44,8 @@ enum class AgentRole(
     val ttsPitch: Float,
     val ttsRate: Float,
     val prefersFemaleVoice: Boolean,
+    val geminiVoiceName: String,
+    val ttsStyleCue: String,
     val aliases: List<String>
 ) {
     RESEARCH(
@@ -62,6 +64,8 @@ enum class AgentRole(
         ttsPitch = 1.12f,
         ttsRate = 0.96f,
         prefersFemaleVoice = true,
+        geminiVoiceName = "Kore",
+        ttsStyleCue = "calm, smart, analytical female strategist",
         aliases = listOf("riya", "ria", "রিয়া", "রিয়া")
     ),
     SCRIPT(
@@ -80,6 +84,8 @@ enum class AgentRole(
         ttsPitch = 0.78f,
         ttsRate = 0.88f,
         prefersFemaleVoice = false,
+        geminiVoiceName = "Charon",
+        ttsStyleCue = "warm, deep, engaging male storyteller",
         aliases = listOf("saif", "সাইফ")
     ),
     YOUTUBE(
@@ -98,6 +104,8 @@ enum class AgentRole(
         ttsPitch = 1.24f,
         ttsRate = 1.08f,
         prefersFemaleVoice = true,
+        geminiVoiceName = "Leda",
+        ttsStyleCue = "energetic, sharp, upbeat female strategist",
         aliases = listOf("tania", "taniya", "তানিয়া", "তানিয়া")
     ),
     FACEBOOK(
@@ -116,6 +124,8 @@ enum class AgentRole(
         ttsPitch = 0.90f,
         ttsRate = 1.04f,
         prefersFemaleVoice = false,
+        geminiVoiceName = "Puck",
+        ttsStyleCue = "friendly, casual, conversational male host",
         aliases = listOf("rahul", "রাহুল")
     ),
     THUMBNAIL(
@@ -134,6 +144,8 @@ enum class AgentRole(
         ttsPitch = 1.18f,
         ttsRate = 1.02f,
         prefersFemaleVoice = true,
+        geminiVoiceName = "Aoede",
+        ttsStyleCue = "creative, expressive, warm female designer",
         aliases = listOf("soniya", "sonia", "সোনিয়া", "সোনিয়া", "সনিয়া", "সনিয়া")
     ),
     EDITOR(
@@ -152,6 +164,8 @@ enum class AgentRole(
         ttsPitch = 0.84f,
         ttsRate = 1.14f,
         prefersFemaleVoice = false,
+        geminiVoiceName = "Orus",
+        ttsStyleCue = "fast, crisp, technical, precise male editor",
         aliases = listOf("raju", "রাজু")
     );
 

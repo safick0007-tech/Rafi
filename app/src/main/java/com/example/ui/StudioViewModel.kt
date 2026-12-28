@@ -5,6 +5,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.MicBeepSilencer
 import com.example.ai.MissingApiKeyException
 import com.example.ai.MultiAgentOrchestrator
 import com.example.ai.OrchestrationResult
@@ -39,7 +40,8 @@ private const val TAG = "StudioViewModel"
 class StudioViewModel(
     private val repository: LocalStudioRepository,
     private val orchestrator: MultiAgentOrchestrator,
-    private val voiceQueue: VoiceQueueManager
+    private val voiceQueue: VoiceQueueManager,
+    val beepSilencer: MicBeepSilencer
 ) : ViewModel() {
 
     private val _selectedProjectId = MutableStateFlow<String?>(null)
@@ -557,7 +559,7 @@ class StudioViewModel(
         }
     }
 
-    private fun interruptSpeechOnly() {
+    fun interruptSpeechOnly() {
         activeSpeechJob?.cancel()
         voiceQueue.stop()
         _activeSpeakingAgent.value = null
@@ -567,6 +569,7 @@ class StudioViewModel(
         super.onCleared()
         activeAiJob?.cancel()
         activeSpeechJob?.cancel()
+        beepSilencer.forceRestore()
         voiceQueue.release()
     }
 }

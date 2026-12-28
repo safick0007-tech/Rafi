@@ -1102,9 +1102,9 @@ fun StudioSettingsSheet(
                     )
                     Spacer(Modifier.width(8.dp))
                     Column {
-                        Text("Spoken Agent Voices", style = MaterialTheme.typography.titleSmall)
+                        Text("Google Gemini Voices", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "6 tuned personas (3 Female, 3 Male)",
+                            "6 studio voices (3 Female, 3 Male) • No phone TTS",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
@@ -1130,7 +1130,7 @@ fun StudioSettingsSheet(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "${role.gender} voice • ${role.voicePersona}",
+                                text = "${role.gender} • Gemini ${role.geminiVoiceName} • ${role.voicePersona}",
                                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                                 color = TextSecondary
                             )

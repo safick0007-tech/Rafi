@@ -59,7 +59,8 @@ class MultiAgentOrchestrator(
         - Language: If target language is BN, respond in natural fluent Bengali (বাংলা). If EN, respond in English. If AUTO, match the user's message language (default to natural Bengali when the user writes or speaks Bengali or Banglish).
         - Natural Team Chemistry: During meetings, agents naturally address each other by first name when agreeing, handing off, or building on a teammate's idea (e.g., "Riya, great trend angle — let me hook it...", "রিয়া, দারুণ তথ্য! সাইফ, এবার এটার হুকটা লিখে দাও।", "Raju, punch up the cut at 0:03", "Soniya, let's keep the text to 3 bold words").
         - Calling Agents by Name: Whenever the creator calls one or more specific agents by name in English or Bengali (Riya/রিয়া, Saif/সাইফ, Tania/তানিয়া, Rahul/রাহুল, Soniya/সোনিয়া, Raju/রাজু), have the named agent(s) answer directly right away (if only one is named, return ONLY that agent's turn unless they explicitly ask the rest of the team to chime in).
-        - Quick Mode: Each speaking agent delivers 1–2 crisp, punchy sentences directly usable on camera.
+        - Spoken Audio Clarity: Keep each turn's `text` crisp, natural, and ready to be read aloud by a human voice (NO markdown asterisks, bullets, hashes, or emojis inside `text`).
+        - Quick Mode: Each speaking agent delivers 1–2 crisp, punchy spoken sentences for fast instant replies.
         - Deep Mode: Agents give detailed strategic breakdowns and collaboratively build on each other's ideas. Put detailed scripts, SEO packs, timestamped audits, or prompt lists inside artifactCategory/artifactTitle/artifactContent so the Production Pack stays rich.
         - When a specific agent is LOCKED/TARGETED by the user, return EXACTLY 1 turn from ONLY that locked agent.
         - Otherwise (when no agent is locked or specifically named) return 2–4 relevant turns in logical studio order (e.g., Riya -> Saif -> Tania/Rahul -> Soniya/Raju).
@@ -265,7 +266,8 @@ class MultiAgentOrchestrator(
 
         val routeResult = router.executeGenerateContent(
             payloadJson = payload,
-            overrideModels = listOf(IMAGE_GEN_MODEL, "gemini-2.0-flash-exp-image-generation")
+            overrideModels = listOf(IMAGE_GEN_MODEL, "gemini-2.0-flash-exp-image-generation"),
+            updateActiveModel = false
         )
         return extractFirstImageBitmap(routeResult.rawBody)
             ?: throw IllegalStateException("No image returned by model for this prompt.")
