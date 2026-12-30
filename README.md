@@ -11,3 +11,13 @@ Android (Kotlin + Jetpack Compose) অ্যাপ — ৬ জন AI এজে�
 3. বিল্ড সফল হলে নিচের যেকোনো একটি উপায়ে APK ডাউনলোড করুন:
    - **সরাসরি APK (সহজ উপায়):** রিপোজিটরির **Releases** ট্যাব থেকে **`CreatorCrew AI — Latest APK`** → **`CreatorCrew-AI-debug.apk`** ডাউনলোড করে ফোনে ইনস্টল করুন।
    - **Actions Artifact:** **Actions** → শেষ হওয়া রানটি খুলুন → **Artifacts** সেকশন থেকে **`CreatorCrew-AI-debug-apk`** ডাউনলোড করুন।
+
+## Codemagic থেকে APK বিল্ড ও ডাউনলোড করার নিয়ম
+
+এই প্রজেক্টে **Codemagic** কনফিগারেশন ফাইল (`codemagic.yaml`) যুক্ত করা আছে (প্রাইভেট GitHub রিপোতেও মাসে ৫০০ ফ্রি মিনিট)।
+
+1. AI Studio থেকে প্রজেক্টটি আপনার GitHub রিপোজিটরিতে Push করুন।
+2. [codemagic.io](https://codemagic.io)-তে GitHub অ্যাকাউন্ট দিয়ে লগইন করুন → **Add application** → **`Rafi`** রিপোজিটরি সিলেক্ট করুন।
+3. **Configuration as code** অপশনে **`codemagic.yaml`** অটোমেটিক ডিটেক্ট হবে → **Start new build** (workflow: **`Build CreatorCrew AI APK (Android)`**) চাপুন।
+4. বিল্ড শেষ হলে **Artifacts** সেকশন থেকে **`CreatorCrew-AI-debug.apk`** ডাউনলোড করে ফোনে ইনস্টল করুন।
+
