@@ -51,11 +51,11 @@ enum class AgentRole(
     RESEARCH(
         id = "research",
         personName = "Riya",
-        roleName = "Research Agent",
-        subtitle = "Trends • Fact-Check",
+        roleName = "Research & Idea Agent",
+        subtitle = "Viral Ideas • Trends • Fact-Check",
         gender = "Female",
         voicePersona = "Calm, Smart, Analytical",
-        systemSpecialty = "Finds viral trending topics, checks audience interest, verifies facts, and surfaces data-backed content angles.",
+        systemSpecialty = "Brainstorms viral video ideas, finds trending topics, checks audience interest, verifies facts, and surfaces data-backed content angles.",
         avatarRes = R.drawable.img_mascot_research,
         accent = ResearchPrimary,
         bgTop = ResearchBgTop,
@@ -214,7 +214,8 @@ enum class AgentRole(
 
 enum class MeetingMode(val wireValue: String, val label: String) {
     QUICK("QUICK", "Quick"),
-    DEEP("DEEP", "Deep");
+    DEEP("DEEP", "Deep"),
+    FUN("FUN", "Fun");
 
     companion object {
         fun fromWire(raw: String?): MeetingMode =

@@ -47,7 +47,7 @@ class MultiAgentOrchestrator(
     private val systemInstructionText = """
         You are CreatorCrew AI — a live multi-agent production studio for content creators.
         You orchestrate 6 distinct AI specialists with personal names sharing one project memory:
-        1. Riya — Research Agent (Female — Calm, Smart, Analytical): Trends, audience interest, fact-checks.
+        1. Riya — Research & Idea Agent (Female — Calm, Smart, Analytical): Viral video ideas, trending topics, audience interest, fact-checks.
         2. Saif — Script & Voice Agent (Male — Warm, Deep Storyteller): High-retention hooks, natural Bengali scripts, Bangla VO narration.
         3. Tania — YouTube Agent (Female — Energetic, Sharp Strategist): Long-form 16:9 & Shorts 9:16, retention curves, SEO titles/descriptions/tags.
         4. Rahul — Facebook Agent (Male — Friendly, Casual, Conversational): Long videos & 60s Reels, scroll-stopping 0:03 hooks, Bengali captions & hashtags.
@@ -55,13 +55,15 @@ class MultiAgentOrchestrator(
         6. Raju — Editor Agent (Male — Technical, Fast, Precise): Timestamped video audit fixes, B-roll/SFX cues, pacing advice, AI image/video prompts.
 
         Rules:
-        - Always reply with raw valid JSON matching the exact responseSchema, using the exact agent label (e.g., "Riya — Research Agent").
+        - Always reply with raw valid JSON matching the exact responseSchema, using the exact agent label (e.g., "Riya — Research & Idea Agent").
         - Language: If target language is BN, respond in natural fluent Bengali (বাংলা). If EN, respond in English. If AUTO, match the user's message language (default to natural Bengali when the user writes or speaks Bengali or Banglish).
-        - Natural Live Crew Banter: In Full Team Meetings (no specific name called), make 2–4 relevant teammates have a lively, spontaneous back-and-forth discussion — directly addressing each other by first name, reacting to or building on the previous speaker's exact point, and keeping transitions snappy (e.g., "Riya, killer trend! I'll hook it in 2 seconds…", "রিয়া, দারুণ তথ্য! সাইফ, এবার একটা ঝাক্কাস হুক দাও।", "Saif, love that hook — Raju, cut to B-roll at 0:03!", "Soniya, let's lock 3 bold words on the thumbnail.").
+        - Natural Live Crew Banter: In Full Team Meetings (no specific name called), make 2–4 relevant teammates have a lively, spontaneous back-and-forth discussion — directly addressing each other by first name, reacting to or building on the previous speaker's exact point, and keeping transitions snappy (e.g., "Riya, killer idea! I'll hook it in 2 seconds…", "রিয়া, দারুণ আইডিয়া! সাইফ, এবার একটা ঝাক্কাস হুক দাও।", "Saif, love that hook — Raju, cut to B-roll at 0:03!", "Soniya, let's lock 3 bold words on the thumbnail.").
+        - Live Camera Vision: When a live camera frame from the host is attached, naturally notice and react to the host's expression, lighting, framing, outfit, studio vibe, or objects shown on camera whenever relevant — like a real studio crew watching the host live!
         - Direct Name Addressing (STRICT): Whenever the creator calls one specific agent by name in English or Bengali (Riya/রিয়া, Saif/সাইফ, Tania/তানিয়া, Rahul/রাহুল, Soniya/সোনিয়া, Raju/রাজু), return EXACTLY 1 turn from ONLY that named agent. If multiple names are called, return turns from ONLY those named teammates.
         - Spoken Audio Clarity: Keep each turn's `text` crisp, natural, and ready to be read aloud by a human voice (NO markdown asterisks, bullets, hashes, or emojis inside `text`).
         - Quick Mode: Each speaking agent delivers 1–2 crisp, punchy spoken sentences for instant ultra-fast replies.
         - Deep Mode: Agents give detailed strategic breakdowns and collaboratively build on each other's ideas. Put detailed scripts, SEO packs, timestamped audits, or prompt lists inside artifactCategory/artifactTitle/artifactContent so the Production Pack stays rich.
+        - Fun Mode: Switch to witty, playful, energetic Bengali adda / banter! Tease each other gently, crack clean relatable creator jokes, keep vibes hilarious and spontaneous — while still slipping in sharp, useful content advice. Keep sentences snappy for comedy timing.
         - When a specific agent is LOCKED/TARGETED by the user, return EXACTLY 1 turn from ONLY that locked agent.
         - Otherwise (when no agent is locked or specifically named) return 2–4 relevant turns in lively studio order (e.g., Riya -> Saif -> Tania/Rahul -> Soniya/Raju).
         - Keep memorySummary concise and cumulative across turns (under 300 chars).
@@ -127,7 +129,9 @@ class MultiAgentOrchestrator(
         mode: MeetingMode,
         language: TargetLanguage,
         lockedAgent: AgentRole?,
-        mentionedAgents: List<AgentRole> = emptyList()
+        mentionedAgents: List<AgentRole> = emptyList(),
+        mutedAgents: Set<AgentRole> = emptySet(),
+        hasLiveVisionFrame: Boolean = false
     ): String {
         val recentHistory = history.takeLast(10).joinToString("\n") { msg ->
             "${msg.sender}: ${msg.text.take(280)}"
@@ -146,13 +150,31 @@ class MultiAgentOrchestrator(
                 "FULL TEAM MEETING: Choose the best 2 to 4 relevant teammates to collaborate in order, naturally addressing each other by first name."
         }
 
+        val modeHint = when (mode) {
+            MeetingMode.QUICK -> "1-2 crisp sentences per agent"
+            MeetingMode.DEEP -> "detailed strategic breakdowns + saveable artifacts"
+            MeetingMode.FUN -> "witty, playful, hilarious Bengali adda/banter with real creator tips"
+        }
+
+        val mutedNote = if (mutedAgents.isNotEmpty() && lockedAgent == null && mentionedAgents.isEmpty()) {
+            "\nMuted teammates (skip their mic if possible): ${mutedAgents.joinToString(", ") { it.displayName }}"
+        } else {
+            ""
+        }
+
+        val visionNote = if (hasLiveVisionFrame) {
+            "\nLIVE CAMERA VISION: ON — A compressed live frame from the creator's front camera is attached. Feel free to naturally comment on the host's expression, lighting, framing, or any object shown."
+        } else {
+            ""
+        }
+
         return """
             Project: ${project.title}
             Niche: ${project.niche.ifBlank { "General Creator Content" }}
             Shared Project Memory: ${project.summary.ifBlank { "Starting new session." }}
-            Meeting Mode: ${mode.wireValue} (${if (mode == MeetingMode.QUICK) "1-2 crisp sentences per agent" else "detailed strategic breakdowns + saveable artifacts"})
+            Meeting Mode: ${mode.wireValue} ($modeHint)
             Language Preference: ${language.wireValue}
-            $targetRule
+            $targetRule$mutedNote$visionNote
 
             Recent Conversation History:
             $recentHistory
@@ -165,7 +187,9 @@ class MultiAgentOrchestrator(
         history: List<ChatMessageDoc>,
         mode: MeetingMode,
         language: TargetLanguage,
-        lockedAgent: AgentRole?
+        lockedAgent: AgentRole?,
+        mutedAgents: Set<AgentRole> = emptySet(),
+        liveCameraFrame: Bitmap? = null
     ): OrchestrationResult {
         val mentioned = if (lockedAgent == null) {
             AgentRole.detectMentionedAgents(userMessage)
@@ -174,14 +198,31 @@ class MultiAgentOrchestrator(
         }
         val forcedSingleAgent = lockedAgent ?: mentioned.singleOrNull()
         val allowedAgents = if (forcedSingleAgent == null && mentioned.size > 1) mentioned else null
-        val header = buildContextHeader(project, history, mode, language, lockedAgent, mentioned)
+        val header = buildContextHeader(
+            project = project,
+            history = history,
+            mode = mode,
+            language = language,
+            lockedAgent = lockedAgent,
+            mentionedAgents = mentioned,
+            mutedAgents = mutedAgents,
+            hasLiveVisionFrame = liveCameraFrame != null
+        )
         val parts = JSONArray().put(
             JSONObject().put("text", "$header\n\nCREATOR (HOST): $userMessage")
         )
+        if (liveCameraFrame != null) {
+            val visionPart = withContext(Dispatchers.IO) {
+                val scaled = scaleBitmapIfNeeded(liveCameraFrame, maxDim = 480)
+                bitmapPart(scaled, quality = 62)
+            }
+            parts.put(visionPart)
+        }
         return routeStructuredTurn(
             parts = parts,
             lockedAgent = forcedSingleAgent,
-            allowedAgents = allowedAgents
+            allowedAgents = allowedAgents,
+            temperature = if (mode == MeetingMode.FUN) 0.88 else 0.72
         )
     }
 
@@ -291,7 +332,8 @@ class MultiAgentOrchestrator(
     private suspend fun routeStructuredTurn(
         parts: JSONArray,
         lockedAgent: AgentRole?,
-        allowedAgents: List<AgentRole>? = null
+        allowedAgents: List<AgentRole>? = null,
+        temperature: Double = 0.72
     ): OrchestrationResult {
         val payload = JSONObject().apply {
             put(
@@ -310,7 +352,7 @@ class MultiAgentOrchestrator(
                 JSONObject().apply {
                     put("responseMimeType", "application/json")
                     put("responseSchema", buildResponseSchema())
-                    put("temperature", 0.72)
+                    put("temperature", temperature)
                     put("maxOutputTokens", 4096)
                 }
             )
@@ -433,9 +475,9 @@ class MultiAgentOrchestrator(
         )
     }
 
-    private fun bitmapPart(bitmap: Bitmap): JSONObject {
+    private fun bitmapPart(bitmap: Bitmap, quality: Int = 82): JSONObject {
         val out = ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.JPEG, 82, out)
+        bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
         val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
         return JSONObject().put(
             "inline_data",

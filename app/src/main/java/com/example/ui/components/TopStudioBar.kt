@@ -71,9 +71,9 @@ fun TopStudioBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         // Left: Projects folder button
         Box(
@@ -90,20 +90,20 @@ fun TopStudioBar(
                 border = BorderStroke(1.dp, StudioGlassBorder)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Folder,
                         contentDescription = stringResource(R.string.action_projects),
                         tint = TextSecondary,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(14.dp)
                     )
                     Text(
                         text = stringResource(R.string.action_projects),
                         style = MaterialTheme.typography.labelMedium.copy(
-                            fontSize = 12.sp,
+                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.Medium
                         ),
                         color = TextPrimary,
@@ -113,7 +113,7 @@ fun TopStudioBar(
             }
         }
 
-        // Center: CreatorCrew AI • LIVE pill
+        // Center: CreatorCrew • LIVE pill
         Surface(
             shape = CircleShape,
             color = StudioGlass.copy(alpha = 0.9f),
@@ -121,38 +121,35 @@ fun TopStudioBar(
             modifier = Modifier.weight(1f)
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center
             ) {
                 Box(
                     modifier = Modifier
-                        .size(7.dp)
+                        .size(6.dp)
                         .alpha(dotAlpha)
                         .clip(CircleShape)
                         .background(LiveGreen)
                 )
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(4.dp))
                 Text(
                     text = buildAnnotatedString {
                         withStyle(SpanStyle(color = TextPrimary, fontWeight = FontWeight.SemiBold)) {
-                            append("CreatorCrew ")
-                        }
-                        withStyle(SpanStyle(color = TextPrimary, fontWeight = FontWeight.Bold)) {
-                            append("• ")
+                            append("Crew ")
                         }
                         withStyle(SpanStyle(color = LiveGreen, fontWeight = FontWeight.Bold)) {
                             append("LIVE")
                         }
                     },
-                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.5.sp),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
-        // Right: Quick | Deep segmented pill
+        // Right: Quick | Deep | Fun segmented pill
         Surface(
             shape = CircleShape,
             color = StudioGlass,
@@ -173,6 +170,12 @@ fun TopStudioBar(
                     selected = meetingMode == MeetingMode.DEEP,
                     onClick = { onToggleMode(MeetingMode.DEEP) },
                     testTag = "mode_deep_button"
+                )
+                ModePillSegment(
+                    label = stringResource(R.string.mode_fun),
+                    selected = meetingMode == MeetingMode.FUN,
+                    onClick = { onToggleMode(MeetingMode.FUN) },
+                    testTag = "mode_fun_button"
                 )
             }
         }
@@ -229,14 +232,14 @@ private fun ModePillSegment(
             .clip(CircleShape)
             .background(bgColor)
             .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp)
-            .height(26.dp),
+            .padding(horizontal = 7.dp)
+            .height(25.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium.copy(
-                fontSize = 11.sp,
+                fontSize = 10.sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
             ),
             color = textColor,

@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
@@ -53,6 +54,9 @@ class StudioViewModel(
 
     private val _lockedAgent = MutableStateFlow<AgentRole?>(null)
     val lockedAgent: StateFlow<AgentRole?> = _lockedAgent.asStateFlow()
+
+    private val _mutedAgents = MutableStateFlow<Set<AgentRole>>(emptySet())
+    val mutedAgents: StateFlow<Set<AgentRole>> = _mutedAgents.asStateFlow()
 
     private val _activeSpeakingAgent = MutableStateFlow<AgentRole?>(null)
     val activeSpeakingAgent: StateFlow<AgentRole?> = _activeSpeakingAgent.asStateFlow()
@@ -107,6 +111,7 @@ class StudioViewModel(
     private var activeSpeechJob: Job? = null
     private var speechGeneration = 0
     private var ensuredInitialProject = false
+    private var cameraFrameCapturer: (() -> Bitmap?)? = null
 
     val projects: StateFlow<List<ProjectDoc>> = repository.observeProjects()
         .stateIn(
@@ -222,6 +227,24 @@ class StudioViewModel(
         }
     }
 
+    fun toggleMuteAgent(role: AgentRole) {
+        val current = _mutedAgents.value
+        val updated = if (role in current) current - role else current + role
+        _mutedAgents.value = updated
+        if (role in updated && _activeSpeakingAgent.value == role) {
+            voiceQueue.stop()
+        }
+        _statusToast.value = if (role in updated) {
+            "${role.personName} muted"
+        } else {
+            "${role.personName} unmuted"
+        }
+    }
+
+    fun registerCameraFrameCapturer(capturer: (() -> Bitmap?)?) {
+        cameraFrameCapturer = capturer
+    }
+
     fun setListening(listening: Boolean) {
         _isListening.value = listening
     }
@@ -302,10 +325,24 @@ class StudioViewModel(
         _errorBanner.value = null
         val isBn = MultiAgentOrchestrator.containsBengali(text)
         val project = activeProject()
+        val liveFrame = if (_isCameraOn.value) {
+            try {
+                cameraFrameCapturer?.invoke()
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        }
+        val currentMuted = _mutedAgents.value
 
         activeAiJob = viewModelScope.launch {
             _isThinking.value = true
-            _captionText.value = "Crew is thinking…"
+            _captionText.value = if (liveFrame != null) {
+                "Crew is watching & thinking…"
+            } else {
+                "Crew is thinking…"
+            }
             repository.addMessage(
                 projectId = projId,
                 sender = "CREATOR (HOST)",
@@ -320,7 +357,9 @@ class StudioViewModel(
                     history = messages.value,
                     mode = _meetingMode.value,
                     language = settings.value.preferredLanguage,
-                    lockedAgent = _lockedAgent.value
+                    lockedAgent = _lockedAgent.value,
+                    mutedAgents = currentMuted,
+                    liveCameraFrame = liveFrame
                 )
                 handleOrchestrationResult(projId, result)
             } catch (e: MissingApiKeyException) {
@@ -581,6 +620,7 @@ class StudioViewModel(
                 voiceQueue.speakTurnsSequentially(
                     turns = result.turns,
                     voiceEnabled = settings.value.voiceEnabled,
+                    mutedAgents = _mutedAgents.value,
                     onActiveTurn = { turn ->
                         if (speechGeneration == myGen) {
                             _activeSpeakingAgent.value = turn.agent

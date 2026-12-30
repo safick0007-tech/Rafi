@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.graphics.Bitmap
 import android.util.Log
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
@@ -58,9 +59,11 @@ fun CameraHostCard(
     hasCameraPermission: Boolean,
     projectTitle: String,
     isListening: Boolean,
+    onRegisterFrameCapture: ((() -> Bitmap?)?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(20.dp)
+    val isLiveVisionActive = isCameraOn && hasCameraPermission && !LocalInspectionMode.current
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -68,8 +71,11 @@ fun CameraHostCard(
             .background(StudioVoid)
             .border(1.dp, StudioGlassBorder, shape)
     ) {
-        if (isCameraOn && hasCameraPermission && !LocalInspectionMode.current) {
-            FrontCameraPreview(modifier = Modifier.fillMaxSize())
+        if (isLiveVisionActive) {
+            FrontCameraPreview(
+                onRegisterFrameCapture = onRegisterFrameCapture,
+                modifier = Modifier.fillMaxSize()
+            )
         } else {
             // Sleek creator studio fallback image when camera is off or awaiting permission
             val previewPainter = if (LocalInspectionMode.current) {
@@ -178,11 +184,36 @@ fun CameraHostCard(
                 )
             }
         }
+        // Bottom-left Vision ON badge when live camera is active
+        if (isCameraOn && hasCameraPermission) {
+            Surface(
+                shape = CircleShape,
+                color = Color(0xAA0B1822),
+                border = BorderStroke(1.dp, Color(0xAA22D3EE)),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(10.dp)
+            ) {
+                Text(
+                    text = "👁️ ${stringResource(R.string.badge_vision_on)}",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.3.sp
+                    ),
+                    color = Color(0xFF67E8F9),
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun FrontCameraPreview(modifier: Modifier = Modifier) {
+private fun FrontCameraPreview(
+    onRegisterFrameCapture: ((() -> Bitmap?)?) -> Unit,
+    modifier: Modifier = Modifier
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val previewView = remember(context) {
@@ -193,6 +224,7 @@ private fun FrontCameraPreview(modifier: Modifier = Modifier) {
     }
 
     DisposableEffect(lifecycleOwner, previewView) {
+        onRegisterFrameCapture { previewView.bitmap }
         val providerFuture = ProcessCameraProvider.getInstance(context)
         val executor = ContextCompat.getMainExecutor(context)
         var provider: ProcessCameraProvider? = null
@@ -216,6 +248,7 @@ private fun FrontCameraPreview(modifier: Modifier = Modifier) {
         }
         providerFuture.addListener(listener, executor)
         onDispose {
+            onRegisterFrameCapture(null)
             try {
                 provider?.unbindAll()
             } catch (_: Exception) {

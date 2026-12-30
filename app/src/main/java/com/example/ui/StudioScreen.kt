@@ -48,12 +48,15 @@ import com.example.data.TargetLanguage
 import com.example.ui.components.AgentGrid
 import com.example.ui.components.BottomControlBar
 import com.example.ui.components.CameraHostCard
+import com.example.ui.components.FloatingEmojiBurst
+import com.example.ui.components.FloatingEmojiOverlay
 import com.example.ui.components.LiveCaptionBar
 import com.example.ui.components.ProductionPackSheet
 import com.example.ui.components.ProjectsSheet
 import com.example.ui.components.StudioSettingsSheet
 import com.example.ui.components.TopStudioBar
 import com.example.ui.components.UploadAuditSheet
+import com.example.ui.components.createEmojiBurst
 import com.example.ui.theme.EndCallRed
 import com.example.ui.theme.LiveGreen
 import com.example.ui.theme.StudioDeep
@@ -95,6 +98,7 @@ fun StudioScreen(
     val artifacts by viewModel.artifacts.collectAsStateWithLifecycle()
     val meetingMode by viewModel.meetingMode.collectAsStateWithLifecycle()
     val lockedAgent by viewModel.lockedAgent.collectAsStateWithLifecycle()
+    val mutedAgents by viewModel.mutedAgents.collectAsStateWithLifecycle()
     val activeSpeakingAgent by viewModel.activeSpeakingAgent.collectAsStateWithLifecycle()
     val captionAgent by viewModel.captionAgent.collectAsStateWithLifecycle()
     val captionText by viewModel.captionText.collectAsStateWithLifecycle()
@@ -113,6 +117,8 @@ fun StudioScreen(
     var showUpload by remember { mutableStateOf(false) }
     var showFiles by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var floatingEmojis by remember { mutableStateOf<List<FloatingEmojiBurst>>(emptyList()) }
+    var emojiSeed by remember { mutableStateOf(0L) }
 
     LaunchedEffect(promptOpenSettings) {
         if (promptOpenSettings) {
@@ -569,26 +575,31 @@ fun StudioScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .padding(horizontal = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(horizontal = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 CameraHostCard(
                     isCameraOn = isCameraOn,
                     hasCameraPermission = hasCameraPermission,
                     projectTitle = activeProjectTitle,
                     isListening = isListening,
+                    onRegisterFrameCapture = { capturer ->
+                        viewModel.registerCameraFrameCapturer(capturer)
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(0.32f)
+                        .weight(0.42f)
                 )
 
                 AgentGrid(
                     activeSpeakingAgent = activeSpeakingAgent,
                     lockedAgent = lockedAgent,
+                    mutedAgents = mutedAgents,
                     onAgentClick = { viewModel.toggleLockAgent(it) },
+                    onToggleMuteAgent = { viewModel.toggleMuteAgent(it) },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(0.68f)
+                        .weight(0.58f)
                 )
 
                 LiveCaptionBar(
@@ -601,6 +612,21 @@ fun StudioScreen(
                         val toSend = draftMessage
                         draftMessage = ""
                         viewModel.sendUserMessage(toSend)
+                    },
+                    onRaiseHand = {
+                        cancelVoiceTimers()
+                        viewModel.executeVoiceStopCommand()
+                        if (hasAudioPermission) {
+                            viewModel.setHandsFreeMode(true)
+                            startVoiceCapture(bargeInOnly = false)
+                        } else {
+                            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
+                    onEmojiSelected = { emoji ->
+                        emojiSeed++
+                        val burst = createEmojiBurst(emoji, emojiSeed)
+                        floatingEmojis = floatingEmojis + burst
                     }
                 )
             }
@@ -643,6 +669,13 @@ fun StudioScreen(
                 }
             )
         }
+
+        FloatingEmojiOverlay(
+            emojis = floatingEmojis,
+            onEmojiFinished = { id ->
+                floatingEmojis = floatingEmojis.filterNot { it.id == id }
+            }
+        )
 
         AnimatedVisibility(
             visible = errorBanner != null,

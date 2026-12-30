@@ -72,6 +72,7 @@ class VoiceQueueManager(
     suspend fun speakTurnsSequentially(
         turns: List<AgentTurn>,
         voiceEnabled: Boolean,
+        mutedAgents: Set<AgentRole> = emptySet(),
         onActiveTurn: (AgentTurn) -> Unit,
         onAllDone: () -> Unit
     ) {
@@ -96,17 +97,22 @@ class VoiceQueueManager(
             }
 
             coroutineScope {
-                var currentFetch: Deferred<DecodedPcmAudio?> = async(Dispatchers.IO) {
-                    fetchGeminiAudio(turns.first())
+                var currentFetch: Deferred<DecodedPcmAudio?>? = if (turns.first().agent in mutedAgents) {
+                    null
+                } else {
+                    async(Dispatchers.IO) { fetchGeminiAudio(turns.first()) }
                 }
 
                 for (i in turns.indices) {
                     if (!isActive || playbackStopped) break
                     val turn = turns[i]
+                    val isMuted = turn.agent in mutedAgents
 
-                    // Start prefetching the NEXT speaker's Gemini voice BEFORE awaiting current audio finishes
+                    // Start prefetching the NEXT unmuted speaker's Gemini voice BEFORE current audio finishes
                     // so transitions stay snappy with ~150ms live-meeting gaps
-                    val nextFetch: Deferred<DecodedPcmAudio?>? = if (i + 1 < turns.size && isActive && !playbackStopped) {
+                    val nextFetch: Deferred<DecodedPcmAudio?>? = if (
+                        i + 1 < turns.size && isActive && !playbackStopped && turns[i + 1].agent !in mutedAgents
+                    ) {
                         async(Dispatchers.IO) {
                             // Slight 180ms stagger avoids slamming free-tier RPM simultaneously
                             delay(180L)
@@ -118,25 +124,30 @@ class VoiceQueueManager(
 
                     onActiveTurn(turn)
 
-                    val audio = try {
-                        currentFetch.await()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Log.w(VOICE_TAG, "Gemini TTS fetch error for ${turn.agent.displayName}", e)
-                        null
-                    }
-
-                    if (audio != null && audio.pcmBytes.isNotEmpty() && !playbackStopped) {
-                        playPcmAudio(audio)
-                    } else if (!playbackStopped) {
-                        // Never use phone TTS fallback — keep subtle caption pacing only
-                        router.setRouterStatus("Gemini voice busy • showing caption")
-                        val readDuration = (turn.text.length * 32L).coerceIn(1400L, 3800L)
+                    if (isMuted) {
+                        val readDuration = (turn.text.length * 28L).coerceIn(1100L, 2600L)
                         delay(readDuration)
+                    } else {
+                        val audio = try {
+                            currentFetch?.await()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w(VOICE_TAG, "Gemini TTS fetch error for ${turn.agent.displayName}", e)
+                            null
+                        }
+
+                        if (audio != null && audio.pcmBytes.isNotEmpty() && !playbackStopped) {
+                            playPcmAudio(audio)
+                        } else if (!playbackStopped) {
+                            // Never use phone TTS fallback — keep subtle caption pacing only
+                            router.setRouterStatus("Gemini voice busy • showing caption")
+                            val readDuration = (turn.text.length * 32L).coerceIn(1400L, 3800L)
+                            delay(readDuration)
+                        }
                     }
 
-                    if (nextFetch != null && isActive && !playbackStopped) {
+                    if (i + 1 < turns.size && isActive && !playbackStopped) {
                         // Crisp 150ms overlapping-style crew turn gap
                         delay(TURN_GAP_MS)
                         currentFetch = nextFetch

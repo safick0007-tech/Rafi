@@ -1,8 +1,14 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,7 +33,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,6 +69,8 @@ import com.example.ui.theme.StudioVoid
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 
+private val REACTION_EMOJIS = listOf("👍", "❤️", "😂", "🔥", "👏")
+
 @Composable
 fun LiveCaptionBar(
     agent: AgentRole,
@@ -66,14 +79,17 @@ fun LiveCaptionBar(
     draftMessage: String,
     onDraftChange: (String) -> Unit,
     onSend: () -> Unit,
+    onRaiseHand: () -> Unit,
+    onEmojiSelected: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isBengali = MultiAgentOrchestrator.containsBengali(captionText)
     val bodyFont = if (isBengali) BengaliFontFamily else MaterialTheme.typography.bodyMedium.fontFamily
+    var showEmojiPicker by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         // Translucent Live Caption Box matching reference layout
         Surface(
@@ -167,7 +183,45 @@ fun LiveCaptionBar(
             }
         }
 
-        // Compact text-input bar as alternative to voice
+        // Compact floating emoji picker right above the input bar
+        AnimatedVisibility(
+            visible = showEmojiPicker,
+            enter = fadeIn() + scaleIn(initialScale = 0.85f),
+            exit = fadeOut() + scaleOut(targetScale = 0.85f),
+            modifier = Modifier.align(Alignment.End)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = Color(0xEE141826),
+                border = BorderStroke(1.dp, StudioGlassBorder),
+                shadowElevation = 8.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    REACTION_EMOJIS.forEach { emoji ->
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("emoji_pick_$emoji")
+                                .clip(CircleShape)
+                                .clickable {
+                                    showEmojiPicker = false
+                                    onEmojiSelected(emoji)
+                                }
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(text = emoji, fontSize = 20.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Compact text-input bar with Raise Hand (✋), Emoji (😊), and Send (➤) buttons
         Surface(
             shape = CircleShape,
             color = StudioVoid.copy(alpha = 0.72f),
@@ -179,14 +233,14 @@ fun LiveCaptionBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 4.dp),
+                    .padding(start = 14.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(modifier = Modifier.weight(1f)) {
                     if (draftMessage.isEmpty()) {
                         Text(
                             text = stringResource(R.string.caption_placeholder),
-                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.5.sp),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
                             color = TextMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -198,7 +252,7 @@ fun LiveCaptionBar(
                         singleLine = true,
                         textStyle = MaterialTheme.typography.bodyMedium.copy(
                             color = TextPrimary,
-                            fontSize = 13.sp,
+                            fontSize = 12.5.sp,
                             fontFamily = if (MultiAgentOrchestrator.containsBengali(draftMessage)) {
                                 BengaliFontFamily
                             } else {
@@ -214,14 +268,71 @@ fun LiveCaptionBar(
                     )
                 }
 
+                // Raise Hand (✋) circular button
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("raise_hand_button")
+                        .clip(CircleShape)
+                        .clickable(onClick = {
+                            showEmojiPicker = false
+                            onRaiseHand()
+                        }),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x33F59E0B))
+                            .border(1.dp, Color(0x88FBBF24), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(text = "✋", fontSize = 14.sp)
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(2.dp))
+
+                // Emoji Reaction (😊) circular button
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("emoji_picker_button")
+                        .clip(CircleShape)
+                        .clickable { showEmojiPicker = !showEmojiPicker },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(if (showEmojiPicker) Color(0x5538BDF8) else Color(0x28FFFFFF))
+                            .border(
+                                1.dp,
+                                if (showEmojiPicker) Color(0xFF38BDF8) else Color(0x33FFFFFF),
+                                CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(text = "😊", fontSize = 14.sp)
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(2.dp))
+
+                // Send (➤) circular button
                 IconButton(
-                    onClick = onSend,
+                    onClick = {
+                        showEmojiPicker = false
+                        onSend()
+                    },
                     enabled = draftMessage.isNotBlank() && !isThinking,
                     modifier = Modifier.testTag("send_message_button")
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(32.dp)
                             .clip(CircleShape)
                             .background(
                                 if (draftMessage.isNotBlank() && !isThinking) agent.accent else Color(0x28FFFFFF)
@@ -232,7 +343,7 @@ fun LiveCaptionBar(
                             imageVector = Icons.AutoMirrored.Rounded.Send,
                             contentDescription = stringResource(R.string.cd_send),
                             tint = Color.White,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                     }
                 }
