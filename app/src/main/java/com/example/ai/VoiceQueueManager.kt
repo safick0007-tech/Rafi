@@ -28,6 +28,7 @@ import kotlin.math.min
 private const val VOICE_TAG = "GeminiVoiceQueue"
 private const val DEFAULT_PCM_RATE = 24_000
 private const val WRITE_CHUNK_BYTES = 4096
+private const val TURN_GAP_MS = 150L
 
 private data class DecodedPcmAudio(
     val pcmBytes: ByteArray,
@@ -82,10 +83,14 @@ class VoiceQueueManager(
 
         try {
             if (!voiceEnabled) {
-                for (turn in turns) {
+                for ((idx, turn) in turns.withIndex()) {
+                    if (playbackStopped) break
                     onActiveTurn(turn)
-                    val readDuration = (turn.text.length * 36L).coerceIn(1800L, 4800L)
+                    val readDuration = (turn.text.length * 36L).coerceIn(1600L, 4200L)
                     delay(readDuration)
+                    if (idx + 1 < turns.size && !playbackStopped) {
+                        delay(TURN_GAP_MS)
+                    }
                 }
                 return
             }
@@ -98,9 +103,21 @@ class VoiceQueueManager(
                 for (i in turns.indices) {
                     if (!isActive || playbackStopped) break
                     val turn = turns[i]
+
+                    // Start prefetching the NEXT speaker's Gemini voice BEFORE awaiting current audio finishes
+                    // so transitions stay snappy with ~150ms live-meeting gaps
+                    val nextFetch: Deferred<DecodedPcmAudio?>? = if (i + 1 < turns.size && isActive && !playbackStopped) {
+                        async(Dispatchers.IO) {
+                            // Slight 180ms stagger avoids slamming free-tier RPM simultaneously
+                            delay(180L)
+                            if (playbackStopped) null else fetchGeminiAudio(turns[i + 1])
+                        }
+                    } else {
+                        null
+                    }
+
                     onActiveTurn(turn)
 
-                    // Pipeline: fetch the NEXT agent's Gemini voice while current turn is downloading/playing
                     val audio = try {
                         currentFetch.await()
                     } catch (e: CancellationException) {
@@ -110,22 +127,18 @@ class VoiceQueueManager(
                         null
                     }
 
-                    val nextFetch: Deferred<DecodedPcmAudio?>? = if (i + 1 < turns.size && isActive && !playbackStopped) {
-                        async(Dispatchers.IO) { fetchGeminiAudio(turns[i + 1]) }
-                    } else {
-                        null
-                    }
-
                     if (audio != null && audio.pcmBytes.isNotEmpty() && !playbackStopped) {
                         playPcmAudio(audio)
                     } else if (!playbackStopped) {
                         // Never use phone TTS fallback — keep subtle caption pacing only
                         router.setRouterStatus("Gemini voice busy • showing caption")
-                        val readDuration = (turn.text.length * 34L).coerceIn(1600L, 4200L)
+                        val readDuration = (turn.text.length * 32L).coerceIn(1400L, 3800L)
                         delay(readDuration)
                     }
 
-                    if (nextFetch != null) {
+                    if (nextFetch != null && isActive && !playbackStopped) {
+                        // Crisp 150ms overlapping-style crew turn gap
+                        delay(TURN_GAP_MS)
                         currentFetch = nextFetch
                     }
                 }
@@ -264,8 +277,7 @@ class VoiceQueueManager(
     private suspend fun playPcmAudio(audio: DecodedPcmAudio) = withContext(Dispatchers.IO) {
         if (playbackStopped) return@withContext
 
-        // Guarantee speaker is unmuted right before Gemini voice plays
-        beepSilencer.forceRestore()
+        // STREAM_MUSIC is never muted by MicBeepSilencer, so keep system chimes silent during transitions
         requestAudioFocus()
 
         val evenLength = audio.pcmBytes.size - (audio.pcmBytes.size % 2)

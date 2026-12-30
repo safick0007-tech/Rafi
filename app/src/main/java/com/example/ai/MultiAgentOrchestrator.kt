@@ -57,13 +57,13 @@ class MultiAgentOrchestrator(
         Rules:
         - Always reply with raw valid JSON matching the exact responseSchema, using the exact agent label (e.g., "Riya — Research Agent").
         - Language: If target language is BN, respond in natural fluent Bengali (বাংলা). If EN, respond in English. If AUTO, match the user's message language (default to natural Bengali when the user writes or speaks Bengali or Banglish).
-        - Natural Team Chemistry: During meetings, agents naturally address each other by first name when agreeing, handing off, or building on a teammate's idea (e.g., "Riya, great trend angle — let me hook it...", "রিয়া, দারুণ তথ্য! সাইফ, এবার এটার হুকটা লিখে দাও।", "Raju, punch up the cut at 0:03", "Soniya, let's keep the text to 3 bold words").
-        - Calling Agents by Name: Whenever the creator calls one or more specific agents by name in English or Bengali (Riya/রিয়া, Saif/সাইফ, Tania/তানিয়া, Rahul/রাহুল, Soniya/সোনিয়া, Raju/রাজু), have the named agent(s) answer directly right away (if only one is named, return ONLY that agent's turn unless they explicitly ask the rest of the team to chime in).
+        - Natural Live Crew Banter: In Full Team Meetings (no specific name called), make 2–4 relevant teammates have a lively, spontaneous back-and-forth discussion — directly addressing each other by first name, reacting to or building on the previous speaker's exact point, and keeping transitions snappy (e.g., "Riya, killer trend! I'll hook it in 2 seconds…", "রিয়া, দারুণ তথ্য! সাইফ, এবার একটা ঝাক্কাস হুক দাও।", "Saif, love that hook — Raju, cut to B-roll at 0:03!", "Soniya, let's lock 3 bold words on the thumbnail.").
+        - Direct Name Addressing (STRICT): Whenever the creator calls one specific agent by name in English or Bengali (Riya/রিয়া, Saif/সাইফ, Tania/তানিয়া, Rahul/রাহুল, Soniya/সোনিয়া, Raju/রাজু), return EXACTLY 1 turn from ONLY that named agent. If multiple names are called, return turns from ONLY those named teammates.
         - Spoken Audio Clarity: Keep each turn's `text` crisp, natural, and ready to be read aloud by a human voice (NO markdown asterisks, bullets, hashes, or emojis inside `text`).
-        - Quick Mode: Each speaking agent delivers 1–2 crisp, punchy spoken sentences for fast instant replies.
+        - Quick Mode: Each speaking agent delivers 1–2 crisp, punchy spoken sentences for instant ultra-fast replies.
         - Deep Mode: Agents give detailed strategic breakdowns and collaboratively build on each other's ideas. Put detailed scripts, SEO packs, timestamped audits, or prompt lists inside artifactCategory/artifactTitle/artifactContent so the Production Pack stays rich.
         - When a specific agent is LOCKED/TARGETED by the user, return EXACTLY 1 turn from ONLY that locked agent.
-        - Otherwise (when no agent is locked or specifically named) return 2–4 relevant turns in logical studio order (e.g., Riya -> Saif -> Tania/Rahul -> Soniya/Raju).
+        - Otherwise (when no agent is locked or specifically named) return 2–4 relevant turns in lively studio order (e.g., Riya -> Saif -> Tania/Rahul -> Soniya/Raju).
         - Keep memorySummary concise and cumulative across turns (under 300 chars).
     """.trimIndent()
 
@@ -172,11 +172,17 @@ class MultiAgentOrchestrator(
         } else {
             emptyList()
         }
+        val forcedSingleAgent = lockedAgent ?: mentioned.singleOrNull()
+        val allowedAgents = if (forcedSingleAgent == null && mentioned.size > 1) mentioned else null
         val header = buildContextHeader(project, history, mode, language, lockedAgent, mentioned)
         val parts = JSONArray().put(
             JSONObject().put("text", "$header\n\nCREATOR (HOST): $userMessage")
         )
-        return routeStructuredTurn(parts, lockedAgent)
+        return routeStructuredTurn(
+            parts = parts,
+            lockedAgent = forcedSingleAgent,
+            allowedAgents = allowedAgents
+        )
     }
 
     suspend fun auditThumbnail(
@@ -284,7 +290,8 @@ class MultiAgentOrchestrator(
 
     private suspend fun routeStructuredTurn(
         parts: JSONArray,
-        lockedAgent: AgentRole?
+        lockedAgent: AgentRole?,
+        allowedAgents: List<AgentRole>? = null
     ): OrchestrationResult {
         val payload = JSONObject().apply {
             put(
@@ -303,7 +310,7 @@ class MultiAgentOrchestrator(
                 JSONObject().apply {
                     put("responseMimeType", "application/json")
                     put("responseSchema", buildResponseSchema())
-                    put("temperature", 0.7)
+                    put("temperature", 0.72)
                     put("maxOutputTokens", 4096)
                 }
             )
@@ -314,6 +321,7 @@ class MultiAgentOrchestrator(
         return parseOrchestrationJson(
             jsonText = jsonText,
             lockedAgent = lockedAgent,
+            allowedAgents = allowedAgents,
             usedKeyIndex = routeResult.usedKeyIndex,
             usedModel = routeResult.usedModel,
             rotatedMessage = routeResult.rotatedMessage
@@ -354,6 +362,7 @@ class MultiAgentOrchestrator(
     private fun parseOrchestrationJson(
         jsonText: String,
         lockedAgent: AgentRole?,
+        allowedAgents: List<AgentRole>? = null,
         usedKeyIndex: Int,
         usedModel: String,
         rotatedMessage: String?
@@ -368,7 +377,10 @@ class MultiAgentOrchestrator(
         val turns = mutableListOf<AgentTurn>()
         for (i in 0 until turnsArray.length()) {
             val obj = turnsArray.getJSONObject(i)
-            val agent = lockedAgent ?: AgentRole.fromIdOrName(obj.optString("agent"))
+            val parsedAgent = lockedAgent ?: AgentRole.fromIdOrName(obj.optString("agent"))
+            if (allowedAgents != null && parsedAgent !in allowedAgents) {
+                continue
+            }
             val text = obj.optString("text").trim()
             if (text.isEmpty()) continue
             val lang = if (obj.optString("language").equals("BN", ignoreCase = true) || containsBengali(text)) {
@@ -383,7 +395,7 @@ class MultiAgentOrchestrator(
 
             turns.add(
                 AgentTurn(
-                    agent = agent,
+                    agent = parsedAgent,
                     text = text,
                     language = lang,
                     artifactCategory = categoryRaw?.let { ArtifactCategory.fromWire(it) },
@@ -393,6 +405,20 @@ class MultiAgentOrchestrator(
                 )
             )
             if (lockedAgent != null) break
+        }
+        // Fallback safety if allowedAgents filter dropped every turn
+        if (turns.isEmpty() && turnsArray.length() > 0) {
+            val firstObj = turnsArray.getJSONObject(0)
+            val text = firstObj.optString("text").trim()
+            if (text.isNotEmpty()) {
+                turns.add(
+                    AgentTurn(
+                        agent = lockedAgent ?: allowedAgents?.firstOrNull() ?: AgentRole.fromIdOrName(firstObj.optString("agent")),
+                        text = text,
+                        language = if (containsBengali(text)) "BN" else "EN"
+                    )
+                )
+            }
         }
         if (turns.isEmpty()) {
             throw IllegalStateException("No valid agent responses were returned.")

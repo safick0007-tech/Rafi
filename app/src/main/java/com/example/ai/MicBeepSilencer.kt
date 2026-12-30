@@ -10,8 +10,9 @@ import android.util.Log
 private const val BEEP_TAG = "MicBeepSilencer"
 
 /**
- * Silences the Android SpeechRecognizer start/stop chime/beep cleanly while ensuring
- * media streams are ALWAYS restored before Gemini voice playback or teardown.
+ * Silences Android SpeechRecognizer start/restart/stop system chimes by temporarily
+ * muting ONLY STREAM_SYSTEM and STREAM_NOTIFICATION (never STREAM_MUSIC), so Gemini
+ * agent TTS playback stays completely unaffected at full volume.
  */
 class MicBeepSilencer(context: Context) {
     private val audioManager = context.applicationContext
@@ -22,14 +23,14 @@ class MicBeepSilencer(context: Context) {
     private val savedVolumes = mutableMapOf<Int, Int>()
     private var restoreRunnable: Runnable? = null
 
+    // Strictly omit STREAM_MUSIC so Gemini TTS media playback is never interrupted
     private val targetStreams = intArrayOf(
-        AudioManager.STREAM_MUSIC,
-        AudioManager.STREAM_NOTIFICATION,
-        AudioManager.STREAM_SYSTEM
+        AudioManager.STREAM_SYSTEM,
+        AudioManager.STREAM_NOTIFICATION
     )
 
     @Synchronized
-    fun muteBrieflyForMicEvent(autoRestoreMs: Long = 900L) {
+    fun muteBrieflyForMicEvent(autoRestoreMs: Long = 650L) {
         cancelScheduledRestore()
         for (stream in targetStreams) {
             if (stream in mutedStreams) continue

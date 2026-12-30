@@ -9,6 +9,7 @@ import com.example.ai.MicBeepSilencer
 import com.example.ai.MissingApiKeyException
 import com.example.ai.MultiAgentOrchestrator
 import com.example.ai.OrchestrationResult
+import com.example.ai.StopCommandDetector
 import com.example.ai.VoiceQueueManager
 import com.example.data.AgentRole
 import com.example.data.ArtifactCategory
@@ -70,6 +71,12 @@ class StudioViewModel(
     private val _isListening = MutableStateFlow(false)
     val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
 
+    private val _isHandsFreeMode = MutableStateFlow(false)
+    val isHandsFreeMode: StateFlow<Boolean> = _isHandsFreeMode.asStateFlow()
+
+    private val _isAgentsSpeaking = MutableStateFlow(false)
+    val isAgentsSpeaking: StateFlow<Boolean> = _isAgentsSpeaking.asStateFlow()
+
     private val _isCameraOn = MutableStateFlow(true)
     val isCameraOn: StateFlow<Boolean> = _isCameraOn.asStateFlow()
 
@@ -98,6 +105,7 @@ class StudioViewModel(
 
     private var activeAiJob: Job? = null
     private var activeSpeechJob: Job? = null
+    private var speechGeneration = 0
     private var ensuredInitialProject = false
 
     val projects: StateFlow<List<ProjectDoc>> = repository.observeProjects()
@@ -218,6 +226,10 @@ class StudioViewModel(
         _isListening.value = listening
     }
 
+    fun setHandsFreeMode(enabled: Boolean) {
+        _isHandsFreeMode.value = enabled
+    }
+
     fun toggleCamera() {
         _isCameraOn.value = !_isCameraOn.value
     }
@@ -246,12 +258,27 @@ class StudioViewModel(
         _lastVerificationReport.value = null
     }
 
+    fun executeVoiceStopCommand() {
+        speechGeneration++
+        activeAiJob?.cancel()
+        activeSpeechJob?.cancel()
+        voiceQueue.stop()
+        _isThinking.value = false
+        _isAgentsSpeaking.value = false
+        _activeSpeakingAgent.value = null
+        _captionText.value = "Silenced. Waiting for your next command…"
+        _statusToast.value = "Silenced — listening for next command"
+    }
+
     fun interruptOrEndCall() {
+        speechGeneration++
         activeAiJob?.cancel()
         activeSpeechJob?.cancel()
         voiceQueue.stop()
         _isThinking.value = false
         _isListening.value = false
+        _isHandsFreeMode.value = false
+        _isAgentsSpeaking.value = false
         _activeSpeakingAgent.value = null
         _captionText.value = "Session paused. Tap Mic or ask a new question anytime."
     }
@@ -259,6 +286,10 @@ class StudioViewModel(
     fun sendUserMessage(rawText: String) {
         val text = rawText.trim()
         if (text.isEmpty()) return
+        if (StopCommandDetector.isStopCommand(text)) {
+            executeVoiceStopCommand()
+            return
+        }
         val projId = _selectedProjectId.value ?: return
 
         if (settings.value.apiKeys.isEmpty()) {
@@ -543,25 +574,41 @@ class StudioViewModel(
             }
         }
 
+        val myGen = ++speechGeneration
+        _isAgentsSpeaking.value = result.turns.isNotEmpty()
         activeSpeechJob = viewModelScope.launch {
-            voiceQueue.speakTurnsSequentially(
-                turns = result.turns,
-                voiceEnabled = settings.value.voiceEnabled,
-                onActiveTurn = { turn ->
-                    _activeSpeakingAgent.value = turn.agent
-                    _captionAgent.value = turn.agent
-                    _captionText.value = turn.text
-                },
-                onAllDone = {
+            try {
+                voiceQueue.speakTurnsSequentially(
+                    turns = result.turns,
+                    voiceEnabled = settings.value.voiceEnabled,
+                    onActiveTurn = { turn ->
+                        if (speechGeneration == myGen) {
+                            _activeSpeakingAgent.value = turn.agent
+                            _captionAgent.value = turn.agent
+                            _captionText.value = turn.text
+                        }
+                    },
+                    onAllDone = {
+                        if (speechGeneration == myGen) {
+                            _activeSpeakingAgent.value = null
+                            _isAgentsSpeaking.value = false
+                        }
+                    }
+                )
+            } finally {
+                if (speechGeneration == myGen) {
                     _activeSpeakingAgent.value = null
+                    _isAgentsSpeaking.value = false
                 }
-            )
+            }
         }
     }
 
     fun interruptSpeechOnly() {
+        speechGeneration++
         activeSpeechJob?.cancel()
         voiceQueue.stop()
+        _isAgentsSpeaking.value = false
         _activeSpeakingAgent.value = null
     }
 
