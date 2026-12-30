@@ -5,6 +5,10 @@ on:
     branches:
       - main
       - master
+    paths-ignore:
+      - 'public/assets/**'
+      - 'README.md'
+      - 'codemagic.yaml'
   workflow_dispatch:
 
 permissions:
@@ -16,7 +20,7 @@ concurrency:
 
 jobs:
   build-apk:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
 
     steps:
