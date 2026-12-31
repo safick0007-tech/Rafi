@@ -19,7 +19,13 @@ object StopCommandDetector {
         "বন্ধ কর",
         "থাম",
         "থেমে যাও",
-        "থেমে যা"
+        "থেমে যা",
+        "স্টপ",
+        "স্টপ করো",
+        "স্টপ কর",
+        "চুপ হও",
+        "চুপ হয়ে যাও",
+        "চুপ হয়ে যাও"
     )
 
     private val exactEnglishPhrases = listOf(
@@ -42,7 +48,7 @@ object StopCommandDetector {
         "chup thako"
     )
 
-    private val banglaTokenRegex = Regex("(সবাই\\s+চুপ|চুপ\\s+করো|চুপ\\s+কর|চুপ\\s+থাকো|বন্ধ\\s+করো|বন্ধ\\s+কর|থেমে\\s+যাও|থেমে\\s+যা|চুপ|থামো|থামেন|থামুন|থাম)")
+    private val banglaTokenRegex = Regex("(সবাই\\s+চুপ|চুপ\\s+করো|চুপ\\s+কর|চুপ\\s+থাকো|চুপ\\s+হও|চুপ\\s+হয়ে\\s+যাও|চুপ\\s+হয়ে\\s+যাও|বন্ধ\\s+করো|বন্ধ\\s+কর|স্টপ\\s+করো|স্টপ\\s+কর|থেমে\\s+যাও|থেমে\\s+যা|স্টপ|চুপ|থামো|থামেন|থামুন|থাম)")
     private val asciiTokenRegex = Regex("\\b(stop|quiet|silence|be quiet|stop talking|pause|chup|shobai chup|sobai chup|thamo|tham|chup koro|chup kor)\\b")
 
     fun isStopCommand(rawText: String): Boolean {

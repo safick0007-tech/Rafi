@@ -12,6 +12,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "projects")
@@ -77,8 +78,13 @@ interface StudioDao {
     @Query("SELECT * FROM projects ORDER BY updatedAt DESC")
     fun observeProjects(): Flow<List<ProjectEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    // IGNORE prevents SQLite INSERT OR REPLACE from deleting the parent row and
+    // CASCADE-wiping all saved scripts, prompts, and chat messages!
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertProject(entity: ProjectEntity)
+
+    @Update
+    suspend fun updateProjectEntity(entity: ProjectEntity)
 
     @Query("SELECT * FROM projects WHERE id = :id LIMIT 1")
     suspend fun getProjectById(id: String): ProjectEntity?
@@ -100,6 +106,9 @@ interface StudioDao {
 
     @Query("DELETE FROM artifacts WHERE id = :id")
     suspend fun deleteArtifactById(id: String)
+
+    @Query("DELETE FROM artifacts WHERE projectId = :projectId")
+    suspend fun deleteArtifactsForProject(projectId: String)
 }
 
 @Database(

@@ -235,6 +235,7 @@ enum class TargetLanguage(val wireValue: String, val label: String) {
 }
 
 enum class ArtifactCategory(val wireValue: String, val label: String) {
+    MASTER_PACK("MASTER_PACK", "Master Pack"),
     RESEARCH("RESEARCH", "Research"),
     SCRIPT("SCRIPT", "Script & VO"),
     YOUTUBE_SEO("YOUTUBE_SEO", "YouTube SEO"),

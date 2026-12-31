@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ai.GoogleLiveVoiceEngine
 import com.example.ai.SilentVadAudioEngine
 import com.example.ui.components.AgentGrid
 import com.example.ui.components.BottomControlBar
@@ -144,13 +145,47 @@ fun StudioScreen(
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val latestIsHandsFree by rememberUpdatedState(isHandsFreeMode)
     val latestHasAudioPermission by rememberUpdatedState(hasAudioPermission)
+    val latestLanguage by rememberUpdatedState(settings.preferredLanguage)
+    val latestIsAgentsSpeaking by rememberUpdatedState(isAgentsSpeaking)
+    val latestIsThinking by rememberUpdatedState(isThinking)
 
+    // PRIMARY: Exact AI-Studio-style Google native bn-BD/bn-IN live streaming SpeechRecognizer
+    // Streams exact Bengali words LIVE as you speak with zero WAV upload delay!
+    val googleVoiceEngine = remember {
+        GoogleLiveVoiceEngine(
+            context = context,
+            beepSilencer = viewModel.beepSilencer,
+            onPartialTranscript = { partial ->
+                draftMessage = partial
+                viewModel.onLivePartialTranscript(partial)
+            },
+            onFinalTranscript = { finalText ->
+                draftMessage = ""
+                viewModel.onLiveFinalTranscript(finalText)
+            },
+            onRmsLevel = { lvl ->
+                viewModel.updateMicLevel(lvl)
+            },
+            onHearingChanged = { hearing ->
+                viewModel.setHearingVoice(hearing)
+            },
+            onListeningStateChanged = { listening ->
+                viewModel.setListening(listening)
+            },
+            onSoftError = { msg ->
+                viewModel.showToast(msg)
+            }
+        )
+    }
+    val useGoogleLiveVoice = remember { googleVoiceEngine.isAvailable() }
+
+    // FALLBACK ONLY: used on rare devices without Google Speech Services installed
     val vadEngine = remember {
         SilentVadAudioEngine(
             onSpeechStarted = {
                 viewModel.setHearingVoice(true)
                 mainHandler.post {
-                    if (latestIsHandsFree) {
+                    if (latestIsHandsFree && !useGoogleLiveVoice) {
                         viewModel.setListening(true)
                     }
                 }
@@ -161,8 +196,7 @@ fun StudioScreen(
             onBargeInDetected = {
                 viewModel.setHearingVoice(true)
                 mainHandler.post {
-                    if (latestIsHandsFree) {
-                        // Cut agent TTS immediately while keeping AudioRecord warm (zero beep!)
+                    if (latestIsHandsFree && !useGoogleLiveVoice) {
                         viewModel.interruptSpeechOnly()
                         viewModel.setListening(true)
                     }
@@ -171,32 +205,52 @@ fun StudioScreen(
             onUtteranceReady = { wavBytes, sampleRateHz ->
                 viewModel.setHearingVoice(false)
                 mainHandler.post {
-                    if (latestIsHandsFree && latestHasAudioPermission) {
+                    if (latestIsHandsFree && latestHasAudioPermission && !useGoogleLiveVoice) {
                         viewModel.sendUserAudio(wavBytes, sampleRateHz)
                     }
                 }
             },
             onRmsLevel = { lvl ->
-                viewModel.updateMicLevel(lvl)
+                if (!useGoogleLiveVoice) viewModel.updateMicLevel(lvl)
             },
             onListeningStateChanged = { running ->
-                if (!running) {
-                    viewModel.setHearingVoice(false)
-                    viewModel.updateMicLevel(0f)
-                }
-                mainHandler.post {
-                    viewModel.setListening(running)
+                if (!useGoogleLiveVoice) {
+                    if (!running) {
+                        viewModel.setHearingVoice(false)
+                        viewModel.updateMicLevel(0f)
+                    }
+                    mainHandler.post {
+                        viewModel.setListening(running)
+                    }
                 }
             },
             onError = { message ->
-                viewModel.setHearingVoice(false)
-                viewModel.updateMicLevel(0f)
-                mainHandler.post {
-                    viewModel.setHandsFreeMode(false)
-                    viewModel.showToast(message)
+                if (!useGoogleLiveVoice) {
+                    viewModel.setHearingVoice(false)
+                    viewModel.updateMicLevel(0f)
+                    mainHandler.post {
+                        viewModel.setHandsFreeMode(false)
+                        viewModel.showToast(message)
+                    }
                 }
             }
         )
+    }
+
+    val startVoiceCapture: () -> Unit = {
+        if (useGoogleLiveVoice) {
+            googleVoiceEngine.start(latestLanguage)
+        } else {
+            vadEngine.start(viewModel.currentNetworkProfile().vadSampleRateHz)
+        }
+    }
+
+    val stopVoiceCapture: () -> Unit = {
+        if (useGoogleLiveVoice) {
+            googleVoiceEngine.stop()
+        } else {
+            vadEngine.stop()
+        }
     }
 
     val audioPermissionLauncher = rememberLauncherForActivityResult(
@@ -206,31 +260,42 @@ fun StudioScreen(
         if (granted) {
             viewModel.interruptSpeechOnly()
             viewModel.setHandsFreeMode(true)
-            vadEngine.start(viewModel.currentNetworkProfile().vadSampleRateHz)
+            startVoiceCapture()
         }
     }
 
-    // Keep hardware VAD stream aware of agent speech (enables echo-safe voice barge-in) & AI processing
-    LaunchedEffect(isAgentsSpeaking) {
-        vadEngine.setAgentsSpeaking(isAgentsSpeaking)
+    LaunchedEffect(settings.preferredLanguage) {
+        googleVoiceEngine.updateLanguage(settings.preferredLanguage)
     }
 
-    LaunchedEffect(isThinking) {
-        vadEngine.setPausedForProcessing(isThinking)
-    }
-
-    // Single lifecycle controller: starts warm zero-beep AudioRecord once & keeps it open across turns
-    LaunchedEffect(isHandsFreeMode, hasAudioPermission) {
-        if (isHandsFreeMode && hasAudioPermission) {
-            val profile = viewModel.currentNetworkProfile()
-            vadEngine.start(profile.vadSampleRateHz)
+    // Keep engines coordinated with AI thinking & speaking so mic NEVER hears its own speakers
+    LaunchedEffect(isAgentsSpeaking, isThinking, isHandsFreeMode, hasAudioPermission) {
+        if (!useGoogleLiveVoice) {
+            vadEngine.setAgentsSpeaking(isAgentsSpeaking)
+            vadEngine.setPausedForProcessing(isThinking)
+            if (isHandsFreeMode && hasAudioPermission) {
+                vadEngine.start(viewModel.currentNetworkProfile().vadSampleRateHz)
+            } else {
+                vadEngine.stop()
+            }
         } else {
-            vadEngine.stop()
+            if (!isHandsFreeMode || !hasAudioPermission) {
+                googleVoiceEngine.stop()
+            } else if (isAgentsSpeaking || isThinking) {
+                googleVoiceEngine.pauseForPlayback()
+            } else {
+                // Smoothly re-arm Google Live Bengali mic right after crew finishes speaking
+                delay(350L)
+                if (latestIsHandsFree && latestHasAudioPermission && !latestIsAgentsSpeaking && !latestIsThinking) {
+                    googleVoiceEngine.start(latestLanguage)
+                }
+            }
         }
     }
 
-    DisposableEffect(vadEngine) {
+    DisposableEffect(googleVoiceEngine, vadEngine) {
         onDispose {
+            googleVoiceEngine.release()
             vadEngine.stop()
             mainHandler.removeCallbacksAndMessages(null)
             viewModel.beepSilencer.forceRestore()
@@ -339,7 +404,7 @@ fun StudioScreen(
                         viewModel.executeVoiceStopCommand()
                         if (hasAudioPermission) {
                             viewModel.setHandsFreeMode(true)
-                            vadEngine.start(viewModel.currentNetworkProfile().vadSampleRateHz)
+                            startVoiceCapture()
                         } else {
                             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         }
@@ -361,11 +426,11 @@ fun StudioScreen(
                 onMicClick = {
                     if (isHandsFreeMode && !isAgentsSpeaking) {
                         viewModel.setHandsFreeMode(false)
-                        vadEngine.stop()
+                        stopVoiceCapture()
                     } else if (hasAudioPermission) {
                         viewModel.interruptSpeechOnly()
                         viewModel.setHandsFreeMode(true)
-                        vadEngine.start(viewModel.currentNetworkProfile().vadSampleRateHz)
+                        startVoiceCapture()
                     } else {
                         audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     }
@@ -380,7 +445,7 @@ fun StudioScreen(
                 onUploadClick = { showUpload = true },
                 onFilesClick = { showFiles = true },
                 onEndClick = {
-                    vadEngine.stop()
+                    stopVoiceCapture()
                     viewModel.beepSilencer.forceRestore()
                     viewModel.interruptOrEndCall()
                 }
@@ -494,7 +559,16 @@ fun StudioScreen(
         ProductionPackSheet(
             artifacts = artifacts,
             onDeleteArtifact = { viewModel.deleteArtifact(it) },
+            onClearAllArtifacts = { viewModel.clearAllArtifacts() },
             onCopiedToast = { viewModel.showToast("Copied to clipboard") },
+            onGenerateMasterPack = {
+                showFiles = false
+                viewModel.generateMasterPack()
+            },
+            onOpenThumbnailStudio = {
+                showFiles = false
+                showUpload = true
+            },
             onDismiss = { showFiles = false }
         )
     }

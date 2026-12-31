@@ -20,6 +20,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.max
@@ -115,8 +116,7 @@ class VoiceQueueManager(
                         i + 1 < turns.size && isActive && !playbackStopped && turns[i + 1].agent !in mutedAgents
                     ) {
                         async(Dispatchers.IO) {
-                            // Crisp 80ms stagger keeps back-to-back agent turns instant without tripping RPM
-                            delay(80L)
+                            // Prefetch next agent immediately in parallel for zero-gap transitions
                             if (playbackStopped) null else fetchGeminiAudio(turns[i + 1])
                         }
                     } else {
@@ -198,13 +198,15 @@ class VoiceQueueManager(
         }.toString()
 
         return try {
-            val result = router.executeGenerateContent(
-                payloadJson = payload,
-                overrideModels = orderedTtsModels(),
-                updateActiveModel = false,
-                quietStatus = true,
-                useFastClient = true
-            )
+            val result = withTimeoutOrNull(9_000L) {
+                router.executeGenerateContent(
+                    payloadJson = payload,
+                    overrideModels = orderedTtsModels(),
+                    updateActiveModel = false,
+                    quietStatus = true,
+                    useFastClient = true
+                )
+            } ?: return null
             lastWorkingTtsModel = result.usedModel
             extractPcmAudio(result.rawBody)
         } catch (e: CancellationException) {

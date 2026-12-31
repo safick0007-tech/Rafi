@@ -93,7 +93,7 @@ class LocalStudioRepository(
         mode: MeetingMode? = null
     ) {
         val existing = dao.getProjectById(projectId) ?: return
-        dao.insertProject(
+        dao.updateProjectEntity(
             existing.copy(
                 title = title?.trim()?.takeIf { it.isNotEmpty() }?.take(100) ?: existing.title,
                 niche = niche?.trim()?.take(120) ?: existing.niche,
@@ -159,5 +159,9 @@ class LocalStudioRepository(
 
     suspend fun deleteArtifact(artifactId: String) {
         dao.deleteArtifactById(artifactId)
+    }
+
+    suspend fun clearArtifactsForProject(projectId: String) {
+        dao.deleteArtifactsForProject(projectId)
     }
 }

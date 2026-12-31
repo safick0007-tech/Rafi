@@ -109,7 +109,9 @@ import com.example.ui.theme.ScriptPrimary
 import com.example.ui.theme.StudioDivider
 import com.example.ui.theme.StudioGlass
 import com.example.ui.theme.StudioGlassBorder
+import com.example.ui.theme.StudioGlassStrong
 import com.example.ui.theme.StudioSurface
+import com.example.ui.theme.StudioVoid
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
@@ -443,8 +445,8 @@ fun UploadAuditSheet(
                         ) {
                             Icon(Icons.Rounded.Movie, contentDescription = null, tint = EditorPrimary, modifier = Modifier.size(30.dp))
                             Spacer(Modifier.height(8.dp))
-                            Text("Video Audit", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
-                            Text("Frame + Pacing Fixes", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                            Text("6-Agent Video Check", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                            Text("Viral Score /100 + YT/FB", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                         }
                     }
                 }
@@ -524,7 +526,10 @@ fun UploadAuditSheet(
 fun ProductionPackSheet(
     artifacts: List<ProductionArtifactDoc>,
     onDeleteArtifact: (String) -> Unit,
+    onClearAllArtifacts: () -> Unit = {},
     onCopiedToast: () -> Unit,
+    onGenerateMasterPack: () -> Unit = {},
+    onOpenThumbnailStudio: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -532,12 +537,83 @@ fun ProductionPackSheet(
     val context = LocalContext.current
     var selectedCategory by remember { mutableStateOf<ArtifactCategory?>(null) }
     var expandedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showGuideExpanded by remember { mutableStateOf(true) }
+    var showClearAllConfirm by remember { mutableStateOf(false) }
+
     val filtered = remember(artifacts, selectedCategory) {
         if (selectedCategory == null) artifacts
         else artifacts.filter { it.category == selectedCategory?.wireValue }
     }
     val categoryCounts = remember(artifacts) {
         artifacts.groupingBy { it.category }.eachCount()
+    }
+
+    // Latest saved item per workflow slot for 1-tap copy
+    val latestMasterPack = remember(artifacts) {
+        artifacts.firstOrNull { it.category == ArtifactCategory.MASTER_PACK.wireValue }
+    }
+    val latestViralScore = remember(latestMasterPack, artifacts) {
+        latestMasterPack?.score ?: artifacts.firstOrNull { it.score != null }?.score
+    }
+    val latestViralScoreLabel = remember(latestViralScore, latestMasterPack) {
+        latestViralScore?.let { s ->
+            if (s > 10) "Viral $s/100"
+            else if (latestMasterPack != null) "Viral $s/10"
+            else "CTR $s/10"
+        }
+    }
+    val latestVideoPrompt = remember(artifacts, latestMasterPack) {
+        artifacts.firstOrNull { it.category == ArtifactCategory.PROMPTS.wireValue } ?: latestMasterPack
+    }
+    val latestScript = remember(artifacts, latestMasterPack) {
+        artifacts.firstOrNull { it.category == ArtifactCategory.SCRIPT.wireValue } ?: latestMasterPack
+    }
+    val latestThumbPrompt = remember(artifacts, latestMasterPack) {
+        artifacts.firstOrNull { it.category == ArtifactCategory.THUMBNAIL_AUDIT.wireValue }
+            ?: artifacts.firstOrNull {
+                it.category == ArtifactCategory.PROMPTS.wireValue &&
+                    (it.title.contains("thumb", ignoreCase = true) || it.content.contains("thumbnail", ignoreCase = true))
+            }
+            ?: latestMasterPack
+    }
+    val latestSeoOrFb = remember(artifacts, latestMasterPack) {
+        artifacts.firstOrNull {
+            it.category == ArtifactCategory.YOUTUBE_SEO.wireValue ||
+                it.category == ArtifactCategory.FACEBOOK_PACK.wireValue
+        } ?: latestMasterPack
+    }
+    val combinedMasterCopy = remember(
+        latestMasterPack,
+        latestVideoPrompt,
+        latestScript,
+        latestThumbPrompt,
+        latestSeoOrFb
+    ) {
+        if (latestMasterPack != null) {
+            "${latestMasterPack.title}\n\n${latestMasterPack.content}"
+        } else {
+            buildString {
+                latestVideoPrompt?.let {
+                    appendLine("=== [1] ALL-IN-ONE VIDEO PROMPT (Google Veo / Gemini — Video + Voice + BGM + SFX) ===")
+                    appendLine(it.content.trim())
+                    appendLine()
+                }
+                latestScript?.let {
+                    appendLine("=== [2] FULL BANGLA SCRIPT & VOICEOVER (Optional Gemini Voiceover / ElevenLabs) ===")
+                    appendLine(it.content.trim())
+                    appendLine()
+                }
+                latestThumbPrompt?.let {
+                    appendLine("=== [3] THUMBNAIL IMAGE PROMPT (Gemini Image / In-App Thumbnail Studio) ===")
+                    appendLine(it.content.trim())
+                    appendLine()
+                }
+                latestSeoOrFb?.let {
+                    appendLine("=== [4] YOUTUBE & FACEBOOK VIRAL SEO PACK (Title, Caption, Hashtags) ===")
+                    appendLine(it.content.trim())
+                }
+            }.trim()
+        }
     }
 
     ModalBottomSheet(
@@ -552,12 +628,51 @@ fun ProductionPackSheet(
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp)
         ) {
-            Text("Production Pack", style = MaterialTheme.typography.headlineSmall)
-            Text(
-                text = "Full scripts, SEO & AI video prompts saved offline on this device",
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Production Pack",
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.weight(1f)
+                )
+                if (artifacts.isNotEmpty()) {
+                    TextButton(
+                        onClick = { showClearAllConfirm = true },
+                        colors = ButtonDefaults.textButtonColors(contentColor = EndCallRed),
+                        modifier = Modifier.testTag("clear_all_artifacts_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Delete,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Clear All",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(2.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Security,
+                    contentDescription = null,
+                    tint = LiveGreen,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = "Saved permanently on this device • Never auto-deleted",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LiveGreen
+                )
+            }
             Spacer(Modifier.height(10.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
@@ -580,29 +695,233 @@ fun ProductionPackSheet(
                     )
                 }
             }
-            Spacer(Modifier.height(12.dp))
-            if (filtered.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 36.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (selectedCategory == ArtifactCategory.PROMPTS) {
-                            "No AI video prompts saved yet.\nAsk the crew for a Reality Cinematic, 3D Animation, 2D Animation, or Motion Graphics video prompt!"
-                        } else {
-                            "No saved deliverables yet.\nAsk for a Cinematic/3D/2D prompt, use Deep Mode, or upload media!"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TextMuted
-                    )
+            Spacer(Modifier.height(10.dp))
+            LazyColumn(
+                modifier = Modifier.heightIn(max = 520.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                item(key = "master_copy_guide_card") {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = StudioGlassStrong,
+                        border = BorderStroke(1.dp, ThumbnailPrimary.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("master_copy_guide_card")
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showGuideExpanded = !showGuideExpanded }
+                                    .testTag("toggle_master_guide")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = ThumbnailPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "A-to-Z Viral Master Pack",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (latestViralScoreLabel != null) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = LiveGreen.copy(alpha = 0.2f),
+                                                border = BorderStroke(1.dp, LiveGreen.copy(alpha = 0.5f))
+                                            ) {
+                                                Text(
+                                                    text = latestViralScoreLabel,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 10.sp
+                                                    ),
+                                                    color = LiveGreen,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = "ভিডিও + ভয়েস + BGM + SFX + থাম্বনেইল + ভাইরাল স্কোর",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = BengaliFontFamily,
+                                            fontSize = 11.sp
+                                        ),
+                                        color = TextSecondary
+                                    )
+                                }
+                                Icon(
+                                    imageVector = if (showGuideExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = if (showGuideExpanded) "Collapse guide" else "Expand guide",
+                                    tint = ThumbnailPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
+                            if (showGuideExpanded) {
+                                Spacer(Modifier.height(10.dp))
+                                HorizontalDivider(color = StudioGlassBorder)
+                                Spacer(Modifier.height(8.dp))
+
+                                MasterCopyRow(
+                                    label = "1. All-in-One Video (Voice + BGM + SFX)",
+                                    destination = "Google Veo / Gemini (also Sora / Kling / Runway)",
+                                    hasContent = latestVideoPrompt != null,
+                                    testTag = "master_copy_video_prompt",
+                                    onCopy = {
+                                        latestVideoPrompt?.let {
+                                            clipboard.setText(AnnotatedString(it.content))
+                                            onCopiedToast()
+                                        }
+                                    }
+                                )
+                                MasterCopyRow(
+                                    label = "2. Bangla Script & Voiceover",
+                                    destination = "Read aloud • Optional Gemini VO / ElevenLabs",
+                                    hasContent = latestScript != null,
+                                    testTag = "master_copy_script",
+                                    onCopy = {
+                                        latestScript?.let {
+                                            clipboard.setText(AnnotatedString(it.content))
+                                            onCopiedToast()
+                                        }
+                                    }
+                                )
+                                MasterCopyRow(
+                                    label = "3. Thumbnail Image Prompt",
+                                    destination = "Gemini Image / In-App Studio / Midjourney",
+                                    hasContent = latestThumbPrompt != null,
+                                    testTag = "master_copy_thumbnail",
+                                    onCopy = {
+                                        latestThumbPrompt?.let {
+                                            clipboard.setText(AnnotatedString(it.content))
+                                            onCopiedToast()
+                                        }
+                                    },
+                                    actionLabel = "Make",
+                                    actionTestTag = "open_thumbnail_studio_shortcut",
+                                    onAction = onOpenThumbnailStudio
+                                )
+                                MasterCopyRow(
+                                    label = "4. YT & FB Title, Caption & Viral Tags",
+                                    destination = "Paste on YouTube / Facebook upload",
+                                    hasContent = latestSeoOrFb != null,
+                                    testTag = "master_copy_seo",
+                                    onCopy = {
+                                        latestSeoOrFb?.let {
+                                            clipboard.setText(AnnotatedString(it.content))
+                                            onCopiedToast()
+                                        }
+                                    }
+                                )
+                                MasterCopyRow(
+                                    label = "5. Viral Score & Million-View Plan",
+                                    destination = "Hook, Retention, CTR & YT/FB growth blueprint",
+                                    hasContent = latestMasterPack != null,
+                                    testTag = "master_copy_viral_plan",
+                                    onCopy = {
+                                        latestMasterPack?.let {
+                                            clipboard.setText(AnnotatedString(it.content))
+                                            onCopiedToast()
+                                        }
+                                    }
+                                )
+
+                                Spacer(Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (combinedMasterCopy.isNotBlank()) {
+                                                clipboard.setText(AnnotatedString(combinedMasterCopy))
+                                                onCopiedToast()
+                                            }
+                                        },
+                                        enabled = combinedMasterCopy.isNotBlank(),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("copy_all_master_pack_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ContentCopy,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "Copy All",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Button(
+                                        onClick = onGenerateMasterPack,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = ThumbnailPrimary,
+                                            contentColor = StudioVoid
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                        modifier = Modifier
+                                            .weight(1.25f)
+                                            .testTag("generate_master_pack_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AutoAwesome,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "Build Master Pack",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.heightIn(max = 460.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+
+                if (filtered.isEmpty()) {
+                    item(key = "empty_artifacts_notice") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 28.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = when (selectedCategory) {
+                                    ArtifactCategory.MASTER_PACK ->
+                                        "No Master Pack saved yet.\nTap \"Build Master Pack\" above so all 6 agents combine your full video prompt, script, thumbnail & SEO into one file!"
+                                    ArtifactCategory.PROMPTS ->
+                                        "No AI video prompts saved yet.\nAsk the crew for a Reality Cinematic, 3D Animation, 2D Animation, or Motion Graphics video prompt!"
+                                    else ->
+                                        "No saved deliverables in this tab yet.\nTap \"Build Master Pack\" above or ask the crew for a script, prompt, or thumbnail audit!"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextMuted
+                            )
+                        }
+                    }
+                } else {
                     items(filtered, key = { it.id }) { art ->
                         val role = AgentRole.fromIdOrName(art.agentId)
                         val isExpanded = art.id in expandedIds
@@ -636,14 +955,21 @@ fun ProductionPackSheet(
                                     }
                                     if (art.score != null) {
                                         Spacer(Modifier.width(6.dp))
+                                        val isMaster = art.category == ArtifactCategory.MASTER_PACK.wireValue
+                                        val scoreText = when {
+                                            art.score > 10 -> "Viral ${art.score}/100"
+                                            isMaster -> "Viral ${art.score}/10"
+                                            else -> "CTR ${art.score}/10"
+                                        }
+                                        val scoreColor = if (art.score > 10 || isMaster) LiveGreen else ThumbnailPrimary
                                         Surface(
                                             shape = CircleShape,
-                                            color = ThumbnailPrimary.copy(alpha = 0.2f)
+                                            color = scoreColor.copy(alpha = 0.2f)
                                         ) {
                                             Text(
-                                                text = "CTR ${art.score}/10",
+                                                text = scoreText,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = ThumbnailPrimary,
+                                                color = scoreColor,
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                             )
                                         }
@@ -747,6 +1073,108 @@ fun ProductionPackSheet(
                     }
                 }
             }
+        }
+    }
+
+    if (showClearAllConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearAllConfirm = false },
+            containerColor = StudioSurface,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary,
+            title = { Text("Clear All Files?") },
+            text = {
+                Text(
+                    text = "এই প্রজেক্টের সব সেভ করা ফাইল (${artifacts.size}টি) মুছে যাবে। ভিডিও তৈরি শেষ হয়ে থাকলে তবেই Clear করুন—আপনি নিজে Clear না করা পর্যন্ত ফাইল কখনো মুছবে না।",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = BengaliFontFamily)
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearAllConfirm = false
+                        expandedIds = emptySet()
+                        selectedCategory = null
+                        onClearAllArtifacts()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = EndCallRed,
+                        contentColor = TextPrimary
+                    ),
+                    modifier = Modifier.testTag("confirm_clear_all_artifacts")
+                ) {
+                    Text("Clear All")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showClearAllConfirm = false },
+                    modifier = Modifier.testTag("cancel_clear_all_artifacts")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun MasterCopyRow(
+    label: String,
+    destination: String,
+    hasContent: Boolean,
+    testTag: String,
+    onCopy: () -> Unit,
+    actionLabel: String? = null,
+    actionTestTag: String? = null,
+    onAction: (() -> Unit)? = null
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = if (hasContent) TextPrimary else TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = if (hasContent) destination else "$destination • not saved yet",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                color = if (hasContent) TextSecondary else TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (actionLabel != null && onAction != null) {
+            TextButton(
+                onClick = onAction,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                modifier = if (actionTestTag != null) Modifier.testTag(actionTestTag) else Modifier
+            ) {
+                Text(
+                    text = actionLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = ThumbnailPrimary
+                )
+            }
+        }
+        IconButton(
+            onClick = onCopy,
+            enabled = hasContent,
+            modifier = Modifier.testTag(testTag)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.ContentCopy,
+                contentDescription = "Copy $label",
+                tint = if (hasContent) ThumbnailPrimary else TextMuted.copy(alpha = 0.45f),
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }

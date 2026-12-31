@@ -162,6 +162,30 @@ class StudioViewModel(
         _isHearingVoice.value = hearing
     }
 
+    /**
+     * Streams exact live Bengali/English words from Google SpeechRecognizer straight into the caption bar
+     * while the creator is still speaking — matching AI Studio's live mic experience.
+     */
+    fun onLivePartialTranscript(partial: String) {
+        val clean = partial.trim()
+        if (clean.isEmpty()) return
+        _captionText.value = "🎙️ $clean"
+    }
+
+    /**
+     * Fires immediately when Google SpeechRecognizer locks the creator's exact Bengali sentence.
+     * Zero WAV upload latency!
+     */
+    fun onLiveFinalTranscript(transcript: String) {
+        val clean = transcript.trim()
+        if (clean.isEmpty()) return
+        if (StopCommandDetector.isStopCommand(clean)) {
+            executeVoiceStopCommand()
+            return
+        }
+        sendUserMessage(clean)
+    }
+
     fun clearGroqVerificationFeedback() {
         _lastGroqReport.value = null
     }
@@ -701,7 +725,7 @@ class StudioViewModel(
         activeAiJob = viewModelScope.launch {
             _isThinking.value = true
             _captionAgent.value = AgentRole.EDITOR
-            _captionText.value = "Raju — Editor Agent is sampling frames & auditing pacing…"
+            _captionText.value = "৬ এজেন্ট ভিডিওটি যাচাই করছে… (Viral Score /100)"
             try {
                 val result = orchestrator.auditVideoFrames(
                     context = context,
@@ -712,7 +736,12 @@ class StudioViewModel(
                     mode = _meetingMode.value,
                     language = settings.value.preferredLanguage
                 )
-                handleOrchestrationResult(projId, result)
+                handleOrchestrationResult(
+                    projectId = projId,
+                    result = result,
+                    allowUnlimitedContinuation = true,
+                    topicAnchor = "Uploaded Video Million-View Check, CTR & Monetization Audit: ${notes.ifBlank { "How can this finished video hit millions of views, boost CTR, and monetize safely on YouTube & Facebook?" }}"
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -766,6 +795,76 @@ class StudioViewModel(
         viewModelScope.launch {
             repository.deleteArtifact(artifactId)
             _statusToast.value = "Removed from Production Pack"
+        }
+    }
+
+    fun clearAllArtifacts() {
+        val projId = _selectedProjectId.value ?: return
+        viewModelScope.launch {
+            repository.clearArtifactsForProject(projId)
+            _statusToast.value = "All files cleared"
+        }
+    }
+
+    fun generateMasterPack() {
+        val projId = _selectedProjectId.value ?: return
+        if (settings.value.apiKeys.isEmpty() && settings.value.groqApiKeys.isEmpty()) {
+            _errorBanner.value = "Add a Gemini or Groq API key in Settings."
+            _promptOpenSettings.value = true
+            return
+        }
+
+        interruptSpeechOnly()
+        _errorBanner.value = null
+        val profile = networkMonitor.currentProfile()
+        _networkLabel.value = profile.label
+        val project = activeProject()
+        val masterPrompt = buildString {
+            append("A-TO-Z VIRAL MASTER PACK BUILD REQUEST (save ONE complete final bundle in artifactCategory=\"MASTER_PACK\" AND set integer score 1-100 for viral potential): ")
+            append("Combine everything all 6 agents discussed for this video project into ONE copy-paste-ready bundle with these 5 clearly labeled sections:\n")
+            append("[1] ALL-IN-ONE VIDEO PROMPT — GOOGLE VEO / GEMINI (include visuals, camera, Bengali voiceover & tone, background music mood, sound effects SFX, and negative prompt together; also works in Sora/Kling/Runway)\n")
+            append("[2] FULL BANGLA SCRIPT & VOICEOVER (high-retention script with hook & emotion cues; optional standalone Gemini Voiceover / ElevenLabs)\n")
+            append("[3] THUMBNAIL IMAGE PROMPT — GEMINI IMAGE (16:9 & 9:16 high-CTR image prompt + bold 2-4 word overlay text)\n")
+            append("[4] YOUTUBE & FACEBOOK VIRAL SEO PACK (titles, description/caption, hashtags, pinned comment, CTA)\n")
+            append("[5] VIRAL SCORE & MILLION-VIEW BLUEPRINT (Viral Score X/100 + Hook/10, Retention/10, CTR/10, Audio+BGM/10, Shareability/10 + exact steps to maximize views on YouTube & Facebook and push score to 95+)\n")
+            append("Keep spoken dialogue brief in Bengali sharing the Viral Score out of 100 and confirming the A-to-Z Master Pack is saved in Files.")
+        }
+
+        activeAiJob = viewModelScope.launch {
+            _isThinking.value = true
+            _captionText.value = "⭐ Master Pack তৈরি হচ্ছে… (6 Agents)"
+            try {
+                val result = orchestrator.askCrew(
+                    userMessage = masterPrompt,
+                    project = project,
+                    history = messages.value,
+                    mode = MeetingMode.DEEP,
+                    language = settings.value.preferredLanguage,
+                    lockedAgent = null,
+                    mutedAgents = _mutedAgents.value,
+                    liveCameraFrame = null,
+                    networkProfile = profile,
+                    trendingVideos = trends.value
+                )
+                handleOrchestrationResult(
+                    projectId = projId,
+                    result = result,
+                    allowUnlimitedContinuation = false,
+                    topicAnchor = ""
+                )
+                _statusToast.value = "Master Pack saved permanently in Files"
+            } catch (e: MissingApiKeyException) {
+                _errorBanner.value = e.message
+                _promptOpenSettings.value = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Master Pack generation failed", e)
+                _errorBanner.value = e.localizedMessage ?: "Master Pack generation failed."
+                _captionText.value = e.localizedMessage ?: "Check your API key in Settings."
+            } finally {
+                _isThinking.value = false
+            }
         }
     }
 
