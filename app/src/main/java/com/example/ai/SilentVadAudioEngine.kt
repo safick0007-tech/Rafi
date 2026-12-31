@@ -20,12 +20,12 @@ import kotlin.math.sqrt
 
 private const val VAD_TAG = "SilentVadAudioEngine"
 private const val FRAME_MS = 20
-private const val PRE_ROLL_FRAMES = 14          // 280ms pre-roll so first syllable is never clipped
+private const val PRE_ROLL_FRAMES = 15          // 300ms pre-roll so first Bengali syllable is never clipped
 private const val START_CONFIRM_FRAMES = 2      // 40ms ultra-snappy voice start trigger
 private const val BARGE_IN_CONFIRM_FRAMES = 10  // 200ms sustained loud voice to interrupt agents
-private const val END_SILENCE_MS = 620L         // Crisp ~0.62s end-of-speech for instant replies
-private const val MIN_UTTERANCE_MS = 220L       // Captures short calls like "Riya" / "রিয়া" / "চুপ"
-private const val MAX_UTTERANCE_MS = 15_000L    // Safety cap to keep uploads snappy on 2G/3G
+private const val END_SILENCE_MS = 460L         // Crisp ~0.46s end-of-speech for instant replies
+private const val MIN_UTTERANCE_MS = 260L       // Captures short calls like "Riya" / "রিয়া" / "চুপ"
+private const val MAX_UTTERANCE_MS = 14_000L    // Safety cap to keep uploads snappy on 2G/3G
 
 /**
  * 100% Zero-Beep High-Sensitivity Voice Activity Detection (VAD) engine built directly on
@@ -214,13 +214,18 @@ class SilentVadAudioEngine(
         val utterancePcm = ByteArrayOutputStream(sampleRateHz * 2 * 5)
 
         // Start with realistic quiet-room noise floor so soft voices trigger immediately
-        var noiseFloor = 95.0
+        var noiseFloor = 105.0
         var inSpeech = false
         var speechConfirmCount = 0
         var speechFramesCount = 0
         var silenceAccumMs = 0L
         var utteranceElapsedMs = 0L
+        var maxUtteranceRms = 0.0
         var levelTick = 0
+        // Single-pole high-pass filter state (~80 Hz cutoff) to remove hum, wind & pocket thumps
+        var hpfPrevIn = 0f
+        var hpfPrevOut = 0f
+        val hpfAlpha = if (sampleRateHz == 8_000) 0.935f else 0.968f
 
         try {
             while (isRunning.get() && !Thread.currentThread().isInterrupted) {
@@ -238,11 +243,21 @@ class SilentVadAudioEngine(
                         speechFramesCount = 0
                         silenceAccumMs = 0L
                         utteranceElapsedMs = 0L
+                        maxUtteranceRms = 0.0
                     }
                     preRoll.clear()
                     levelTick++
                     if (levelTick % 4 == 0) onRmsLevel(0f)
                     continue
+                }
+
+                // Apply lightweight high-pass filter in-place to strip DC offset, wind, and fan rumble
+                for (i in 0 until readCount) {
+                    val x = frameShorts[i].toFloat()
+                    val y = hpfAlpha * (hpfPrevOut + x - hpfPrevIn)
+                    hpfPrevIn = x
+                    hpfPrevOut = y
+                    frameShorts[i] = y.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
                 }
 
                 val rms = computeRms(frameShorts, readCount)
@@ -293,6 +308,7 @@ class SilentVadAudioEngine(
                             speechFramesCount = preRoll.size
                             silenceAccumMs = 0L
                             utteranceElapsedMs = (preRoll.size * FRAME_MS).toLong()
+                            maxUtteranceRms = rms
                             utterancePcm.reset()
                             for (buffered in preRoll) {
                                 appendShortsAsLittleEndian(utterancePcm, buffered)
@@ -314,6 +330,7 @@ class SilentVadAudioEngine(
                     appendShortsAsLittleEndian(utterancePcm, frameCopy)
                     speechFramesCount++
                     utteranceElapsedMs += FRAME_MS
+                    if (rms > maxUtteranceRms) maxUtteranceRms = rms
 
                     // Generous sustain threshold so soft trailing Bengali words survive intact
                     val sustainThreshold = max(noiseFloor * 1.5, 145.0)
@@ -328,6 +345,7 @@ class SilentVadAudioEngine(
 
                     if (reachedSilenceEnd || reachedMaxLen) {
                         val totalSpeechMs = (speechFramesCount * FRAME_MS).toLong() - silenceAccumMs
+                        val peakUtteranceRms = maxUtteranceRms
                         val rawPcm = utterancePcm.toByteArray()
                         utterancePcm.reset()
                         inSpeech = false
@@ -335,9 +353,16 @@ class SilentVadAudioEngine(
                         speechFramesCount = 0
                         silenceAccumMs = 0L
                         utteranceElapsedMs = 0L
+                        maxUtteranceRms = 0.0
                         onSpeechEnded()
 
-                        if (totalSpeechMs >= MIN_UTTERANCE_MS && rawPcm.isNotEmpty() && !pauseCaptureFlag) {
+                        // Require real voice energy so background static/taps never become gibberish text
+                        val minVoicePeakRms = max(noiseFloor * 2.4, 340.0)
+                        if (totalSpeechMs >= MIN_UTTERANCE_MS &&
+                            peakUtteranceRms >= minVoicePeakRms &&
+                            rawPcm.isNotEmpty() &&
+                            !pauseCaptureFlag
+                        ) {
                             val normalizedPcm = normalizePcm16Mono(rawPcm)
                             val wav = wrapPcm16MonoToWav(normalizedPcm, sampleRateHz)
                             onUtteranceReady(wav, sampleRateHz)
@@ -380,9 +405,9 @@ class SilentVadAudioEngine(
             if (mag > peak) peak = mag
             i += 2
         }
-        // Only boost meaningful voice clips (ignore near-silent static)
-        if (peak < 320 || peak >= 22_000) return pcm
-        val gain = (22_000f / peak.toFloat()).coerceIn(1.0f, 5.5f)
+        // Only boost genuine voice clips (never amplify quiet room static into gibberish)
+        if (peak < 650 || peak >= 22_000) return pcm
+        val gain = (20_000f / peak.toFloat()).coerceIn(1.0f, 3.2f)
         val out = ByteArray(pcm.size)
         i = 0
         while (i + 1 < pcm.size) {

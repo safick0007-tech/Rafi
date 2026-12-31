@@ -28,7 +28,7 @@ import kotlin.math.min
 private const val VOICE_TAG = "GeminiVoiceQueue"
 private const val DEFAULT_PCM_RATE = 24_000
 private const val WRITE_CHUNK_BYTES = 4096
-private const val TURN_GAP_MS = 150L
+private const val TURN_GAP_MS = 90L
 
 private data class DecodedPcmAudio(
     val pcmBytes: ByteArray,
@@ -54,9 +54,10 @@ class VoiceQueueManager(
 
     private var audioFocusRequest: AudioFocusRequest? = null
 
+    // Put widely available low-latency Gemini 2.5 Flash TTS FIRST to avoid 2-4s 404/timeout probe delays
     private val baseTtsModels = listOf(
-        "gemini-3.8-flash-tts",
         "gemini-2.5-flash-preview-tts",
+        "gemini-3.8-flash-tts",
         "gemini-2.5-pro-preview-tts"
     )
 
@@ -114,8 +115,8 @@ class VoiceQueueManager(
                         i + 1 < turns.size && isActive && !playbackStopped && turns[i + 1].agent !in mutedAgents
                     ) {
                         async(Dispatchers.IO) {
-                            // Slight 180ms stagger avoids slamming free-tier RPM simultaneously
-                            delay(180L)
+                            // Crisp 80ms stagger keeps back-to-back agent turns instant without tripping RPM
+                            delay(80L)
                             if (playbackStopped) null else fetchGeminiAudio(turns[i + 1])
                         }
                     } else {
@@ -215,8 +216,12 @@ class VoiceQueueManager(
     }
 
     private fun buildTtsPrompt(agent: AgentRole, text: String, language: String): String {
-        val langHint = if (language == "BN") "Bengali" else "English"
-        return "Read the following $langHint line aloud naturally in a ${agent.ttsStyleCue} tone. Output only the spoken words:\n$text"
+        val isBengali = language == "BN" || text.any { it in '\u0980'..'\u09FF' }
+        return if (isBengali) {
+            "Read the following Bengali (বাংলা) sentence aloud clearly with natural native Bengali pronunciation and a ${agent.ttsStyleCue} tone. Output only the spoken words:\n$text"
+        } else {
+            "Read the following English line aloud naturally in a ${agent.ttsStyleCue} tone. Output only the spoken words:\n$text"
+        }
     }
 
     private fun sanitizeForSpeech(raw: String): String =

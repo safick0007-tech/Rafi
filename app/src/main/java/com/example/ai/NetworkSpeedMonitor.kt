@@ -30,7 +30,7 @@ data class NetworkProfile(
 
         val SLOW_2G_3G = NetworkProfile(
             isLowBandwidth = true,
-            vadSampleRateHz = 8_000,
+            vadSampleRateHz = 16_000, // Keep 16kHz so Bengali consonants (শ/স/চ/ছ/খ/থ/ধ) stay razor-sharp
             maxVisionDim = 320,
             visionJpegQuality = 44,
             historyTurnsLimit = 4,

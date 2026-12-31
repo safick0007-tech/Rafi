@@ -497,22 +497,24 @@ class StudioViewModel(
                         val clean = groqTranscript.trim()
                         if (clean.isEmpty()) {
                             _captionText.value = previousCaption
-                            _statusToast.value = "Didn't catch clear words — speak closer"
+                            _statusToast.value = "স্পষ্ট বাংলা কথা শোনা যায়নি — আরেকটু কাছে বলুন"
                             return@launch
                         }
                         if (StopCommandDetector.isStopCommand(clean)) {
                             executeVoiceStopCommand()
                             return@launch
                         }
-                        // Instant visual confirmation so creator KNOWS their voice was heard!
-                        _captionText.value = "You: \"$clean\" • replying…"
-                        repository.addMessage(
-                            projectId = projId,
-                            sender = "CREATOR (HOST)",
-                            agentId = "host",
-                            text = clean,
-                            language = if (MultiAgentOrchestrator.containsBengali(clean)) "BN" else "EN"
-                        )
+                        // Instant visual confirmation so creator KNOWS their exact Bengali words were heard!
+                        _captionText.value = "আপনি: \"$clean\" • উত্তর আসছে…"
+                        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            repository.addMessage(
+                                projectId = projId,
+                                sender = "CREATOR (HOST)",
+                                agentId = "host",
+                                text = clean,
+                                language = if (MultiAgentOrchestrator.containsBengali(clean)) "BN" else "EN"
+                            )
+                        }
                         val result = orchestrator.askCrew(
                             userMessage = clean,
                             project = project,
@@ -560,7 +562,7 @@ class StudioViewModel(
                 if (result.turns.isEmpty()) {
                     if (transcript.isEmpty()) {
                         _captionText.value = previousCaption
-                        _statusToast.value = "Couldn't hear clearly — speak closer or add Groq key"
+                        _statusToast.value = "স্পষ্ট কথা শোনা যায়নি — মাইকের কাছে পরিষ্কারভাবে বলুন"
                     }
                     return@launch
                 }
@@ -975,42 +977,52 @@ class StudioViewModel(
         projectId: String,
         result: OrchestrationResult
     ) {
-        if (result.updatedMemorySummary.isNotBlank()) {
-            repository.updateProject(
-                projectId = projectId,
-                summary = result.updatedMemorySummary
-            )
+        // Show Turn 1 caption & start Gemini voice IMMEDIATELY — zero waiting for Room DB writes!
+        val firstTurn = result.turns.firstOrNull()
+        val myGen = ++speechGeneration
+        if (firstTurn != null) {
+            _activeSpeakingAgent.value = firstTurn.agent
+            _captionAgent.value = firstTurn.agent
+            _captionText.value = firstTurn.text
+            _isAgentsSpeaking.value = true
         }
 
-        val savedCategories = linkedSetOf<ArtifactCategory>()
-        for (turn in result.turns) {
-            repository.addMessage(
-                projectId = projectId,
-                sender = turn.agent.displayName,
-                agentId = turn.agent.id,
-                text = turn.text,
-                language = turn.language
-            )
-            if (!turn.artifactContent.isNullOrBlank()) {
-                val category = turn.artifactCategory ?: ArtifactCategory.PROMPTS
-                repository.saveArtifact(
+        // Persist memory, messages, and artifacts asynchronously in the background
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            if (result.updatedMemorySummary.isNotBlank()) {
+                repository.updateProject(
                     projectId = projectId,
-                    category = category,
-                    title = turn.artifactTitle ?: "${turn.agent.displayName} Output",
-                    agentId = turn.agent.id,
-                    content = turn.artifactContent,
-                    score = turn.score
+                    summary = result.updatedMemorySummary
                 )
-                savedCategories.add(category)
+            }
+            val savedCategories = linkedSetOf<ArtifactCategory>()
+            for (turn in result.turns) {
+                repository.addMessage(
+                    projectId = projectId,
+                    sender = turn.agent.displayName,
+                    agentId = turn.agent.id,
+                    text = turn.text,
+                    language = turn.language
+                )
+                if (!turn.artifactContent.isNullOrBlank()) {
+                    val category = turn.artifactCategory ?: ArtifactCategory.PROMPTS
+                    repository.saveArtifact(
+                        projectId = projectId,
+                        category = category,
+                        title = turn.artifactTitle ?: "${turn.agent.displayName} Output",
+                        agentId = turn.agent.id,
+                        content = turn.artifactContent,
+                        score = turn.score
+                    )
+                    savedCategories.add(category)
+                }
+            }
+            if (savedCategories.isNotEmpty()) {
+                val labels = savedCategories.joinToString(", ") { it.label }
+                _statusToast.value = "Saved to Files → $labels"
             }
         }
-        if (savedCategories.isNotEmpty()) {
-            val labels = savedCategories.joinToString(", ") { it.label }
-            _statusToast.value = "Saved to Files → $labels"
-        }
 
-        val myGen = ++speechGeneration
-        _isAgentsSpeaking.value = result.turns.isNotEmpty()
         activeSpeechJob = viewModelScope.launch {
             try {
                 voiceQueue.speakTurnsSequentially(

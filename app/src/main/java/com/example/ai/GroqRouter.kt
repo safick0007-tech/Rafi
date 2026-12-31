@@ -48,9 +48,9 @@ class GroqRouter(
 
     private val client = OkHttpClient.Builder()
         .connectionPool(sharedPool)
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .writeTimeout(18, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(18, TimeUnit.SECONDS)
+        .writeTimeout(14, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -92,12 +92,23 @@ class GroqRouter(
         val keys = settingsStore.getGroqApiKeys()
         if (keys.isEmpty()) throw IllegalStateException("No Groq API key configured.")
 
-        val models = listOf("whisper-large-v3-turbo", "whisper-large-v3")
+        // Use full whisper-large-v3 FIRST for Bengali/Auto (vastly more accurate Bengali script & accent recognition!)
+        val models = if (language == TargetLanguage.EN) {
+            listOf("whisper-large-v3-turbo", "whisper-large-v3")
+        } else {
+            listOf("whisper-large-v3", "whisper-large-v3-turbo")
+        }
         val startKeyIdx = settingsStore.getGroqActiveKeyIndex().coerceIn(0, keys.lastIndex)
         val now = System.currentTimeMillis()
         var lastErr = "Groq Whisper transcription failed."
 
-        val hintPrompt = "CreatorCrew studio conversation in Bengali (বাংলা) or English. Names: Riya (রিয়া), Saif (সাইফ), Tania (তানিয়া), Rahul (রাহুল), Soniya (সোনিয়া), Raju (রাজু). Topics: YouTube, Shorts, Facebook, Reels, Thumbnail, Script, Prompt, চুপ, থামো, Stop."
+        // Lock language="bn" for both BN and AUTO so Whisper NEVER mis-detects Bengali as Hindi/Urdu/Arabic/gibberish!
+        val whisperLangCode = if (language == TargetLanguage.EN) "en" else "bn"
+        val hintPrompt = if (whisperLangCode == "bn") {
+            "রিয়া, সাইফ, তানিয়া, রাহুল, সোনিয়া, রাজু। ইউটিউব, ফেসবুক, শর্টস, রিলস, থাম্বনেইল, স্ক্রিপ্ট, প্রম্পট, ভিডিও, এডিটিং, সিনেমাটিক, অ্যানিমেশন, থ্রিডি, টুডি, চুপ, থামো।"
+        } else {
+            "CreatorCrew studio: Riya, Saif, Tania, Rahul, Soniya, Raju. YouTube Shorts, Facebook Reels, Thumbnail, Script, Prompt, Stop."
+        }
 
         for (model in models) {
             val orderedIndices = orderedKeyIndices(keys, startKeyIdx, model, now)
@@ -109,16 +120,10 @@ class GroqRouter(
                     .setType(MultipartBody.FORM)
                     .addFormDataPart("file", "speech.wav", wavBytes.toRequestBody(wavMediaType))
                     .addFormDataPart("model", model)
-                    .addFormDataPart("response_format", "json")
+                    .addFormDataPart("response_format", "verbose_json")
                     .addFormDataPart("temperature", "0")
+                    .addFormDataPart("language", whisperLangCode)
                     .addFormDataPart("prompt", hintPrompt)
-
-                // Explicit bn hint drastically boosts Bengali accuracy; AUTO lets Whisper detect BN/EN
-                if (language == TargetLanguage.BN) {
-                    bodyBuilder.addFormDataPart("language", "bn")
-                } else if (language == TargetLanguage.EN) {
-                    bodyBuilder.addFormDataPart("language", "en")
-                }
 
                 val request = Request.Builder()
                     .url(GROQ_TRANSCRIBE_URL)
@@ -133,8 +138,8 @@ class GroqRouter(
                             keyModelCooldowns.remove(cooldownKey(apiKey, model))
                             updateKeyStatus(apiKey, KeyStatus.ACTIVE)
                             settingsStore.setActiveGroqRoute(keyIdx, settingsStore.settings.value.groqActiveModelName)
-                            val text = JSONObject(raw).optString("text").trim()
-                            return@withContext filterWhisperHallucination(text)
+                            val parsedText = extractConfidentTranscript(raw, whisperLangCode, hintPrompt)
+                            return@withContext filterWhisperHallucination(parsedText, whisperLangCode, hintPrompt)
                         }
                         val errMsg = parseError(raw, "HTTP ${resp.code}")
                         lastErr = errMsg
@@ -398,10 +403,43 @@ class GroqRouter(
         }
     }
 
-    private fun filterWhisperHallucination(raw: String): String {
+    /**
+     * Parses Whisper verbose_json output and drops low-confidence noise/silence segments
+     * so background hum never shows up as garbled text.
+     */
+    private fun extractConfidentTranscript(rawJson: String, langCode: String, hintPrompt: String): String {
+        val root = JSONObject(rawJson)
+        val segments = root.optJSONArray("segments")
+        if (segments == null || segments.length() == 0) {
+            return root.optString("text").trim()
+        }
+        val kept = StringBuilder()
+        for (i in 0 until segments.length()) {
+            val seg = segments.optJSONObject(i) ?: continue
+            val noSpeechProb = seg.optDouble("no_speech_prob", 0.0)
+            val avgLogProb = seg.optDouble("avg_logprob", 0.0)
+            val compressionRatio = seg.optDouble("compression_ratio", 1.0)
+            val segText = seg.optString("text").trim()
+            if (segText.isEmpty()) continue
+            // Reject obvious silence, garbled mumbling, or looping whisper hallucinations
+            if (noSpeechProb > 0.65 || avgLogProb < -1.2 || compressionRatio > 2.6) {
+                Log.d(GROQ_TAG, "Dropped low-conf segment (noSpeech=$noSpeechProb logProb=$avgLogProb): $segText")
+                continue
+            }
+            if (segText == hintPrompt) continue
+            if (kept.isNotEmpty()) kept.append(' ')
+            kept.append(segText)
+        }
+        return kept.toString().trim()
+    }
+
+    private fun filterWhisperHallucination(raw: String, langCode: String, hintPrompt: String): String {
         val clean = raw.trim()
         if (clean.isEmpty()) return ""
-        val lower = clean.lowercase().trimEnd('.', '!', '?')
+        if (clean == hintPrompt) return ""
+        // Drop Whisper prompt-echo leaks where it merely repeats the vocabulary list
+        if (clean.startsWith("রিয়া, সাইফ, তানিয়া, রাহুল")) return ""
+        val lower = clean.lowercase().trimEnd('.', '!', '?', '।')
         val junkPhrases = setOf(
             "thank you",
             "thanks for watching",
@@ -410,9 +448,26 @@ class GroqRouter(
             "bye",
             "subscribe",
             "subtitles by the amara.org community",
-            "amara.org"
+            "amara.org",
+            "ধন্যবাদ",
+            "সাবস্ক্রাইব করুন",
+            "ভিডিওটি দেখার জন্য ধন্যবাদ",
+            "আগামী পর্বে দেখা হবে"
         )
         if (lower in junkPhrases) return ""
+        // When expecting Bengali, reject pure foreign scripts (Devanagari, Arabic/Urdu, Cyrillic, CJK)
+        if (langCode == "bn") {
+            val hasBengali = clean.any { it in '\u0980'..'\u09FF' }
+            val hasLatin = clean.any { it in 'a'..'z' || it in 'A'..'Z' }
+            val foreignCount = clean.count { ch ->
+                ch in '\u0900'..'\u097F' || // Devanagari (Hindi)
+                    ch in '\u0600'..'\u06FF' || // Arabic / Urdu
+                    ch in '\u0400'..'\u04FF' || // Cyrillic
+                    ch in '\u4E00'..'\u9FFF'    // CJK
+            }
+            if (!hasBengali && !hasLatin && foreignCount > 0) return ""
+            if (foreignCount > clean.length / 2) return ""
+        }
         return clean
     }
 

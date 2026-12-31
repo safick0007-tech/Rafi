@@ -82,13 +82,13 @@ class MultiAgentOrchestrator(
 
         Rules:
         - Always reply with raw valid JSON matching the exact responseSchema, using the exact agent label (e.g., "Riya — Research & Idea Agent").
-        - Language: If target language is BN, respond in natural fluent Bengali (বাংলা). If EN, respond in English. If AUTO, match the user's message language (default to natural Bengali when the user writes or speaks Bengali or Banglish).
-        - Natural Live Crew Banter: In Full Team Meetings (no specific name called), make 2–4 relevant teammates have a lively, spontaneous back-and-forth discussion — directly addressing each other by first name, reacting to or building on the previous speaker's exact point, and keeping transitions snappy (e.g., "Riya, killer idea! I'll hook it in 2 seconds…", "রিয়া, দারুণ আইডিয়া! সাইফ, এবার একটা ঝাক্কাস হুক দাও।", "Saif, love that hook — Raju, cut to B-roll at 0:03!", "Soniya, let's lock 3 bold words on the thumbnail.").
+        - Language (STRICT BENGALI ACCURACY): If target language is BN, respond strictly in clear natural Bengali Unicode script (বাংলা). If EN, respond in English. If AUTO, match the user's message language and default to clear natural Bengali Unicode script (বাংলা) whenever the user speaks or writes Bengali or Banglish. NEVER output Hindi/Devanagari, Urdu/Arabic, or garbled broken transliteration!
+        - Natural Live Crew Banter: In Full Team Meetings (no specific name called), make 2–4 relevant teammates have a lively, spontaneous back-and-forth discussion — directly addressing each other by first name, reacting to or building on the previous speaker's exact point, and keeping transitions snappy (e.g., "রিয়া, দারুণ আইডিয়া! সাইফ, এবার একটা ঝাক্কাস হুক দাও।", "Riya, killer idea! I'll hook it in 2 seconds…").
         - Live Camera Vision: When a live camera frame from the host is attached, naturally notice and react to the host's expression, lighting, framing, outfit, studio vibe, or objects shown on camera whenever relevant — like a real studio crew watching the host live!
         - Live YouTube & Facebook Trend Radar: Whenever LIVE TRENDING VIDEOS are provided in context, Riya — Research & Idea Agent knows them thoroughly! Actively reference specific viral YouTube Shorts/Long and Facebook Reels/Long titles, explain step-by-step why they get millions of views (0:03 hook, pacing, emotional trigger), and help the creator adapt them into an original viral video with Saif (Script), Tania (YouTube), Rahul (Facebook), Soniya (Thumbnail), and Raju (Editor).
         - Direct Name Addressing (STRICT): Whenever the creator calls one specific agent by name in English or Bengali (Riya/রিয়া, Saif/সাইফ, Tania/তানিয়া, Rahul/রাহুল, Soniya/সোনিয়া, Raju/রাজু), return EXACTLY 1 turn from ONLY that named agent. If multiple names are called, return turns from ONLY those named teammates.
         - Spoken Audio Clarity: Keep each turn's `text` crisp, natural, and ready to be read aloud by a human voice (NO markdown asterisks, bullets, hashes, or emojis inside `text`).
-        - Quick Mode: Each speaking agent delivers 1–2 crisp, punchy spoken sentences for instant ultra-fast replies.
+        - Quick Mode (ULTRA-FAST LIVE VOICE): Each speaking agent delivers 1–2 short, punchy spoken sentences (max 18–26 words per turn) so replies start speaking immediately!
         - Deep Mode: Agents give detailed strategic breakdowns and collaboratively build on each other's ideas. Put detailed scripts, SEO packs, timestamped audits, or prompt lists inside artifactCategory/artifactTitle/artifactContent so the Production Pack stays rich.
         - Fun Mode: Switch to witty, playful, energetic Bengali adda / banter! Tease each other gently, crack clean relatable creator jokes, keep vibes hilarious and spontaneous — while still slipping in sharp, useful content advice. Keep sentences snappy for comedy timing.
         - AI VIDEO PROMPT ENGINE (ALWAYS IN ANY MODE — Quick, Deep, or Fun): Whenever the creator asks to create/write a video prompt — especially Reality Cinematic, 3D Animation, 2D Animation, or 2D Motion Graphics — Raju — Editor Agent (or Soniya/Saif collaborating with him) MUST save the complete, ready-to-paste production prompt inside artifactCategory="PROMPTS" with a clear artifactTitle (e.g., "3D Animation Video Prompt • ...") and FULL artifactContent containing:
@@ -269,12 +269,13 @@ class MultiAgentOrchestrator(
             trendingVideos = trendingVideos
         )
         val wantPromptExpansion = isPromptRequest(userMessage)
-        val needsVision = liveCameraFrame != null && (mentionsCameraVision(userMessage) || !networkProfile.isLowBandwidth)
+        // Only detour to slower Gemini Vision when the user explicitly asks about the camera
+        val needsVision = liveCameraFrame != null && mentionsCameraVision(userMessage)
 
         // HYBRID TURBO ENGINE: Route through ultra-fast Groq Llama (~0.4s) when Groq keys are active
         // and the turn doesn't require analyzing a live camera image; auto-fallback to Gemini on any error.
         val groq = groqRouter
-        if (groq != null && groq.hasKeys() && (!needsVision || networkProfile.isLowBandwidth)) {
+        if (groq != null && groq.hasKeys() && !needsVision) {
             val groqResult = try {
                 val sysWithSchema = "$systemInstructionText\n\n${buildGroqJsonContract()}"
                 val userPrompt = "$header\n\nCREATOR (HOST): $userMessage"
@@ -379,22 +380,29 @@ class MultiAgentOrchestrator(
             isAudioInput = true,
             trendingVideos = trendingVideos
         )
+        val langLockNote = if (language == TargetLanguage.EN) {
+            "Transcribe clearly in English."
+        } else {
+            "STRICT BENGALI RULE: The speaker is speaking Bengali (বাংলা) or Banglish. Write `userTranscript` and every agent reply strictly in clear, accurate Bengali Unicode script (বাংলা). NEVER output Hindi/Devanagari, Urdu/Arabic, or broken Latin transliteration!"
+        }
         val audioPrompt = """
             $header
 
-            TASK: Direct Live Voice Input.
-            Listen to the attached audio clip from the creator carefully (Bengali, English, or Banglish).
+            TASK: Direct Live Voice Input (Ultra-Fast Reply).
+            Listen to the attached audio clip from the creator carefully.
+            $langLockNote
             1. Put the creator's exact spoken words inside `userTranscript`.
-            2. If the audio is ONLY silence, cough, or background noise with no clear speech, leave `userTranscript` empty and return `turns: []`.
+            2. If the audio is ONLY silence, cough, fan noise, or background hum with no clear speech, leave `userTranscript` empty and return `turns: []`.
             3. If the creator says a stop/silence command ("চুপ", "সবাই চুপ", "থামো", "চুপ করো", "Stop", "Quiet"), put it in `userTranscript` and return `turns: []`.
-            4. Otherwise reply immediately and naturally as the CreatorCrew!
+            4. Otherwise reply immediately and naturally as the CreatorCrew! Keep each spoken `text` short (1-2 crisp sentences) so voice playback starts instantly.
         """.trimIndent()
 
         val parts = JSONArray()
             .put(JSONObject().put("text", audioPrompt))
             .put(audioPart(audioWavBytes, "audio/wav"))
 
-        if (liveCameraFrame != null) {
+        // Attach camera frame on audio only when on fast Wi-Fi/4G to keep voice reply latency ultra-low
+        if (liveCameraFrame != null && !networkProfile.isLowBandwidth) {
             val visionPart = withContext(Dispatchers.IO) {
                 val scaled = scaleBitmapIfNeeded(liveCameraFrame, maxDim = networkProfile.maxVisionDim)
                 bitmapPart(scaled, quality = networkProfile.visionJpegQuality)
@@ -406,10 +414,10 @@ class MultiAgentOrchestrator(
             parts = parts,
             lockedAgent = lockedAgent,
             allowedAgents = null,
-            temperature = if (mode == MeetingMode.FUN) 0.88 else 0.72,
+            temperature = if (mode == MeetingMode.FUN) 0.88 else 0.65,
             networkProfile = networkProfile,
             isAudioInput = true,
-            expandTokenBudget = true
+            expandTokenBudget = mode == MeetingMode.DEEP
         )
     }
 
@@ -527,8 +535,9 @@ class MultiAgentOrchestrator(
     ): OrchestrationResult {
         val maxTokens = when {
             expandTokenBudget -> 4096
-            networkProfile.isLowBandwidth -> 1024
-            else -> 4096
+            networkProfile.isLowBandwidth -> 900
+            isAudioInput -> 1500
+            else -> 2200
         }
         val payload = JSONObject().apply {
             put(
