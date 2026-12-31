@@ -70,6 +70,12 @@ fun StudioScreen(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val keyStatuses by viewModel.keyStatuses.collectAsStateWithLifecycle()
     val activeModel by viewModel.activeModel.collectAsStateWithLifecycle()
+    val groqKeyStatuses by viewModel.groqKeyStatuses.collectAsStateWithLifecycle()
+    val groqActiveModel by viewModel.groqActiveModel.collectAsStateWithLifecycle()
+    val isVerifyingGroq by viewModel.isVerifyingGroq.collectAsStateWithLifecycle()
+    val lastGroqReport by viewModel.lastGroqReport.collectAsStateWithLifecycle()
+    val micLevel by viewModel.micLevel.collectAsStateWithLifecycle()
+    val isHearingVoice by viewModel.isHearingVoice.collectAsStateWithLifecycle()
     val routerStatus by viewModel.routerStatus.collectAsStateWithLifecycle()
     val isVerifyingKeys by viewModel.isVerifyingKeys.collectAsStateWithLifecycle()
     val lastVerificationReport by viewModel.lastVerificationReport.collectAsStateWithLifecycle()
@@ -140,13 +146,18 @@ fun StudioScreen(
     val vadEngine = remember {
         SilentVadAudioEngine(
             onSpeechStarted = {
+                viewModel.setHearingVoice(true)
                 mainHandler.post {
                     if (latestIsHandsFree) {
                         viewModel.setListening(true)
                     }
                 }
             },
+            onSpeechEnded = {
+                viewModel.setHearingVoice(false)
+            },
             onBargeInDetected = {
+                viewModel.setHearingVoice(true)
                 mainHandler.post {
                     if (latestIsHandsFree) {
                         // Cut agent TTS immediately while keeping AudioRecord warm (zero beep!)
@@ -156,18 +167,28 @@ fun StudioScreen(
                 }
             },
             onUtteranceReady = { wavBytes, sampleRateHz ->
+                viewModel.setHearingVoice(false)
                 mainHandler.post {
                     if (latestIsHandsFree && latestHasAudioPermission) {
                         viewModel.sendUserAudio(wavBytes, sampleRateHz)
                     }
                 }
             },
+            onRmsLevel = { lvl ->
+                viewModel.updateMicLevel(lvl)
+            },
             onListeningStateChanged = { running ->
+                if (!running) {
+                    viewModel.setHearingVoice(false)
+                    viewModel.updateMicLevel(0f)
+                }
                 mainHandler.post {
                     viewModel.setListening(running)
                 }
             },
             onError = { message ->
+                viewModel.setHearingVoice(false)
+                viewModel.updateMicLevel(0f)
                 mainHandler.post {
                     viewModel.setHandsFreeMode(false)
                     viewModel.showToast(message)
@@ -267,6 +288,8 @@ fun StudioScreen(
                     hasCameraPermission = hasCameraPermission,
                     projectTitle = activeProjectTitle,
                     isListening = isListening,
+                    micLevel = micLevel,
+                    isHearingVoice = isHearingVoice,
                     trendCount = trends.size,
                     onOpenTrends = { showTrends = true },
                     onRegisterFrameCapture = { capturer ->
@@ -477,8 +500,19 @@ fun StudioScreen(
             onClearKeys = {
                 viewModel.clearAllApiKeys()
             },
+            groqKeyStatuses = groqKeyStatuses,
+            groqActiveModel = groqActiveModel,
+            isVerifyingGroq = isVerifyingGroq,
+            groqVerificationReport = lastGroqReport,
+            onSaveAndVerifyGroq = { model, keys ->
+                viewModel.verifyAndSaveGroqKeys(model, keys)
+            },
+            onClearGroqKeys = {
+                viewModel.clearAllGroqKeys()
+            },
             onDismiss = {
                 viewModel.clearVerificationFeedback()
+                viewModel.clearGroqVerificationFeedback()
                 showSettings = false
             }
         )

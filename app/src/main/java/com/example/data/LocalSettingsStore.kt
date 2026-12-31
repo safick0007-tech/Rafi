@@ -15,20 +15,24 @@ class LocalSettingsStore(context: Context) {
     private val _settings = MutableStateFlow(readSettings())
     val settings: StateFlow<StudioSettings> = _settings.asStateFlow()
 
-    private fun readSettings(): StudioSettings {
-        val rawKeys = prefs.getString(KEY_API_KEYS, "[]") ?: "[]"
-        val keys = mutableListOf<String>()
+    private fun parseJsonStringList(raw: String): List<String> {
+        val result = mutableListOf<String>()
         try {
-            val arr = JSONArray(rawKeys)
+            val arr = JSONArray(raw)
             for (i in 0 until arr.length()) {
                 val k = arr.optString(i).trim()
-                if (k.isNotEmpty() && !keys.contains(k)) {
-                    keys.add(k)
+                if (k.isNotEmpty() && !result.contains(k)) {
+                    result.add(k)
                 }
             }
         } catch (_: Exception) {
             // Reset safely if corrupted
         }
+        return result
+    }
+
+    private fun readSettings(): StudioSettings {
+        val keys = parseJsonStringList(prefs.getString(KEY_API_KEYS, "[]") ?: "[]")
         val activeIdx = prefs.getInt(KEY_ACTIVE_INDEX, 0)
             .coerceIn(0, (keys.size - 1).coerceAtLeast(0))
         val model = prefs.getString(KEY_MODEL, StudioSettings.DEFAULT_MODEL)
@@ -47,6 +51,25 @@ class LocalSettingsStore(context: Context) {
             ""
         }
 
+        val groqKeys = parseJsonStringList(prefs.getString(KEY_GROQ_KEYS, "[]") ?: "[]")
+        val groqActiveIdx = prefs.getInt(KEY_GROQ_ACTIVE_INDEX, 0)
+            .coerceIn(0, (groqKeys.size - 1).coerceAtLeast(0))
+        val groqModel = prefs.getString(KEY_GROQ_MODEL, StudioSettings.DEFAULT_GROQ_MODEL)
+            ?.takeIf { it.isNotBlank() } ?: StudioSettings.DEFAULT_GROQ_MODEL
+        val groqActiveModel = prefs.getString(KEY_GROQ_ACTIVE_MODEL, groqModel)
+            ?.takeIf { it.isNotBlank() } ?: groqModel
+        val groqVerified = groqKeys.isNotEmpty() && prefs.getBoolean(KEY_GROQ_VERIFIED, false)
+        val groqBanner = if (groqVerified) {
+            prefs.getString(KEY_GROQ_VERIFIED_BANNER, StudioSettings.GROQ_VERIFIED_BANNER_TEXT).orEmpty()
+        } else {
+            ""
+        }
+        val groqDetail = if (groqVerified) {
+            prefs.getString(KEY_GROQ_VERIFIED_DETAIL, "").orEmpty()
+        } else {
+            ""
+        }
+
         return StudioSettings(
             preferredLanguage = TargetLanguage.fromWire(prefs.getString(KEY_LANG, null)),
             voiceEnabled = prefs.getBoolean(KEY_VOICE_ENABLED, true),
@@ -57,7 +80,14 @@ class LocalSettingsStore(context: Context) {
             activeKeyIndex = activeIdx,
             isVerified = isVerified,
             verificationBanner = banner,
-            verificationDetail = detail
+            verificationDetail = detail,
+            groqApiKeys = groqKeys,
+            groqActiveKeyIndex = groqActiveIdx,
+            selectedGroqModel = groqModel,
+            groqActiveModelName = groqActiveModel,
+            isGroqVerified = groqVerified,
+            groqVerificationBanner = groqBanner,
+            groqVerificationDetail = groqDetail
         )
     }
 
@@ -93,7 +123,7 @@ class LocalSettingsStore(context: Context) {
             .putString(KEY_VERIFIED_DETAIL, if (safeVerified) verificationDetail else "")
             .apply()
 
-        _settings.value = StudioSettings(
+        _settings.value = _settings.value.copy(
             preferredLanguage = preferredLanguage,
             voiceEnabled = voiceEnabled,
             defaultMode = defaultMode,
@@ -104,6 +134,43 @@ class LocalSettingsStore(context: Context) {
             isVerified = safeVerified,
             verificationBanner = if (safeVerified) verificationBanner else "",
             verificationDetail = if (safeVerified) verificationDetail else ""
+        )
+    }
+
+    fun updateGroqSettings(
+        groqKeys: List<String>,
+        selectedGroqModel: String,
+        isVerified: Boolean = _settings.value.isGroqVerified,
+        verificationBanner: String = _settings.value.groqVerificationBanner,
+        verificationDetail: String = _settings.value.groqVerificationDetail,
+        activeModelName: String = selectedGroqModel
+    ) {
+        val cleanKeys = groqKeys.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val cleanModel = selectedGroqModel.trim().ifBlank { StudioSettings.DEFAULT_GROQ_MODEL }
+        val cleanActiveModel = activeModelName.trim().ifBlank { cleanModel }
+        val arr = JSONArray()
+        cleanKeys.forEach { arr.put(it) }
+        val activeIdx = _settings.value.groqActiveKeyIndex.coerceIn(0, (cleanKeys.size - 1).coerceAtLeast(0))
+        val safeVerified = cleanKeys.isNotEmpty() && isVerified
+
+        prefs.edit()
+            .putString(KEY_GROQ_KEYS, arr.toString())
+            .putInt(KEY_GROQ_ACTIVE_INDEX, activeIdx)
+            .putString(KEY_GROQ_MODEL, cleanModel)
+            .putString(KEY_GROQ_ACTIVE_MODEL, cleanActiveModel)
+            .putBoolean(KEY_GROQ_VERIFIED, safeVerified)
+            .putString(KEY_GROQ_VERIFIED_BANNER, if (safeVerified) verificationBanner else "")
+            .putString(KEY_GROQ_VERIFIED_DETAIL, if (safeVerified) verificationDetail else "")
+            .apply()
+
+        _settings.value = _settings.value.copy(
+            groqApiKeys = cleanKeys,
+            groqActiveKeyIndex = activeIdx,
+            selectedGroqModel = cleanModel,
+            groqActiveModelName = cleanActiveModel,
+            isGroqVerified = safeVerified,
+            groqVerificationBanner = if (safeVerified) verificationBanner else "",
+            groqVerificationDetail = if (safeVerified) verificationDetail else ""
         )
     }
 
@@ -125,6 +192,24 @@ class LocalSettingsStore(context: Context) {
         )
     }
 
+    fun clearGroqKeysAndVerification() {
+        prefs.edit()
+            .putString(KEY_GROQ_KEYS, "[]")
+            .putInt(KEY_GROQ_ACTIVE_INDEX, 0)
+            .putBoolean(KEY_GROQ_VERIFIED, false)
+            .putString(KEY_GROQ_VERIFIED_BANNER, "")
+            .putString(KEY_GROQ_VERIFIED_DETAIL, "")
+            .apply()
+        _settings.value = _settings.value.copy(
+            groqApiKeys = emptyList(),
+            groqActiveKeyIndex = 0,
+            isGroqVerified = false,
+            groqVerificationBanner = "",
+            groqVerificationDetail = "",
+            groqActiveModelName = _settings.value.selectedGroqModel
+        )
+    }
+
     fun setActiveRoute(keyIndex: Int, modelName: String) {
         val keys = _settings.value.apiKeys
         if (keys.isEmpty()) return
@@ -140,9 +225,28 @@ class LocalSettingsStore(context: Context) {
         )
     }
 
+    fun setActiveGroqRoute(keyIndex: Int, modelName: String) {
+        val keys = _settings.value.groqApiKeys
+        if (keys.isEmpty()) return
+        val safeIdx = ((keyIndex % keys.size) + keys.size) % keys.size
+        val cleanModel = modelName.trim().ifBlank { _settings.value.selectedGroqModel }
+        prefs.edit()
+            .putInt(KEY_GROQ_ACTIVE_INDEX, safeIdx)
+            .putString(KEY_GROQ_ACTIVE_MODEL, cleanModel)
+            .apply()
+        _settings.value = _settings.value.copy(
+            groqActiveKeyIndex = safeIdx,
+            groqActiveModelName = cleanModel
+        )
+    }
+
     fun getApiKeys(): List<String> = _settings.value.apiKeys
 
     fun getActiveKeyIndex(): Int = _settings.value.activeKeyIndex
+
+    fun getGroqApiKeys(): List<String> = _settings.value.groqApiKeys
+
+    fun getGroqActiveKeyIndex(): Int = _settings.value.groqActiveKeyIndex
 
     private companion object {
         const val PREFS_NAME = "creator_crew_local_prefs"
@@ -156,5 +260,13 @@ class LocalSettingsStore(context: Context) {
         const val KEY_VERIFIED = "gemini_keys_verified"
         const val KEY_VERIFIED_BANNER = "gemini_verified_banner"
         const val KEY_VERIFIED_DETAIL = "gemini_verified_detail"
+
+        const val KEY_GROQ_KEYS = "groq_api_keys_json"
+        const val KEY_GROQ_ACTIVE_INDEX = "groq_active_key_index"
+        const val KEY_GROQ_MODEL = "groq_selected_model"
+        const val KEY_GROQ_ACTIVE_MODEL = "groq_active_model_name"
+        const val KEY_GROQ_VERIFIED = "groq_keys_verified"
+        const val KEY_GROQ_VERIFIED_BANNER = "groq_verified_banner"
+        const val KEY_GROQ_VERIFIED_DETAIL = "groq_verified_detail"
     }
 }

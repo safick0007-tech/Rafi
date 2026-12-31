@@ -110,6 +110,17 @@ class StudioViewModel(
     val routerStatus: StateFlow<String?> = orchestrator.routerStatus
     val settings: StateFlow<StudioSettings> = repository.settingsFlow
 
+    val groqKeyStatuses: StateFlow<Map<String, KeyStatus>> = orchestrator.groqKeyStatuses
+        ?: MutableStateFlow(emptyMap())
+    val groqActiveModel: StateFlow<String> = orchestrator.groqActiveModel
+        ?: MutableStateFlow(StudioSettings.DEFAULT_GROQ_MODEL)
+
+    private val _micLevel = MutableStateFlow(0f)
+    val micLevel: StateFlow<Float> = _micLevel.asStateFlow()
+
+    private val _isHearingVoice = MutableStateFlow(false)
+    val isHearingVoice: StateFlow<Boolean> = _isHearingVoice.asStateFlow()
+
     private val _networkLabel = MutableStateFlow(networkMonitor.currentProfile().label)
     val networkLabel: StateFlow<String> = _networkLabel.asStateFlow()
 
@@ -128,6 +139,24 @@ class StudioViewModel(
 
     private val _lastVerificationReport = MutableStateFlow<VerificationReport?>(null)
     val lastVerificationReport: StateFlow<VerificationReport?> = _lastVerificationReport.asStateFlow()
+
+    private val _isVerifyingGroq = MutableStateFlow(false)
+    val isVerifyingGroq: StateFlow<Boolean> = _isVerifyingGroq.asStateFlow()
+
+    private val _lastGroqReport = MutableStateFlow<VerificationReport?>(null)
+    val lastGroqReport: StateFlow<VerificationReport?> = _lastGroqReport.asStateFlow()
+
+    fun updateMicLevel(level: Float) {
+        _micLevel.value = level.coerceIn(0f, 1f)
+    }
+
+    fun setHearingVoice(hearing: Boolean) {
+        _isHearingVoice.value = hearing
+    }
+
+    fun clearGroqVerificationFeedback() {
+        _lastGroqReport.value = null
+    }
 
     private var activeAiJob: Job? = null
     private var activeSpeechJob: Job? = null
@@ -337,8 +366,8 @@ class StudioViewModel(
         }
         val projId = _selectedProjectId.value ?: return
 
-        if (settings.value.apiKeys.isEmpty()) {
-            _errorBanner.value = "Add at least one free Gemini API key in Settings."
+        if (settings.value.apiKeys.isEmpty() && settings.value.groqApiKeys.isEmpty()) {
+            _errorBanner.value = "Add a Gemini or Groq API key in Settings."
             _promptOpenSettings.value = true
             return
         }
@@ -349,7 +378,7 @@ class StudioViewModel(
         _networkLabel.value = profile.label
         val isBn = MultiAgentOrchestrator.containsBengali(text)
         val project = activeProject()
-        val liveFrame = if (_isCameraOn.value) {
+        val liveFrame = if (_isCameraOn.value && settings.value.apiKeys.isNotEmpty()) {
             try {
                 cameraFrameCapturer?.invoke()
             } catch (_: Exception) {
@@ -359,10 +388,13 @@ class StudioViewModel(
             null
         }
         val currentMuted = _mutedAgents.value
+        val usingGroq = orchestrator.hasGroqKeys()
 
         activeAiJob = viewModelScope.launch {
             _isThinking.value = true
             _captionText.value = when {
+                usingGroq && profile.isLowBandwidth -> "⚡ Groq Turbo • replying…"
+                usingGroq -> "⚡ Groq + Gemini • crew replying…"
                 profile.isLowBandwidth -> "2G/3G Turbo • crew is replying…"
                 liveFrame != null -> "Crew is watching & thinking…"
                 else -> "Crew is thinking…"
@@ -395,8 +427,8 @@ class StudioViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Crew orchestration failed", e)
-                _errorBanner.value = e.localizedMessage ?: "Gemini API request failed."
-                _captionText.value = e.localizedMessage ?: "Check your Gemini API key in Settings."
+                _errorBanner.value = e.localizedMessage ?: "AI request failed."
+                _captionText.value = e.localizedMessage ?: "Check your API key in Settings."
             } finally {
                 _isThinking.value = false
             }
@@ -404,16 +436,20 @@ class StudioViewModel(
     }
 
     /**
-     * Handles a zero-beep AudioRecord VAD utterance in ONE roundtrip (audio -> Gemini -> replies).
-     * Automatically adapts payload size and model selection for slow 2G/3G networks.
+     * Hybrid Turbo Voice Turn:
+     * 1) If Groq key(s) are set: Groq Whisper (`whisper-large-v3-turbo`) transcribes in ~0.3s,
+     *    displays "You: ..." immediately, then routes through Groq Llama (~0.4s) or Gemini Vision!
+     * 2) Seamless fallback to Gemini single-roundtrip multimodal audio whenever Groq isn't set or fails.
      */
     fun sendUserAudio(wavBytes: ByteArray, sampleRateHz: Int) {
         if (wavBytes.isEmpty()) return
         val projId = _selectedProjectId.value ?: return
 
-        if (settings.value.apiKeys.isEmpty()) {
+        val hasGemini = settings.value.apiKeys.isNotEmpty()
+        val hasGroq = orchestrator.hasGroqKeys()
+        if (!hasGemini && !hasGroq) {
             _isHandsFreeMode.value = false
-            _errorBanner.value = "Add at least one free Gemini API key in Settings."
+            _errorBanner.value = "Add a Gemini or Groq API key in Settings."
             _promptOpenSettings.value = true
             return
         }
@@ -422,9 +458,10 @@ class StudioViewModel(
         _networkLabel.value = profile.label
 
         interruptSpeechOnly()
+        _isHearingVoice.value = false
         _errorBanner.value = null
         val project = activeProject()
-        val liveFrame = if (_isCameraOn.value) {
+        val liveFrame = if (_isCameraOn.value && hasGemini) {
             try {
                 cameraFrameCapturer?.invoke()
             } catch (_: Exception) {
@@ -439,11 +476,61 @@ class StudioViewModel(
         activeAiJob = viewModelScope.launch {
             _isThinking.value = true
             _captionText.value = when {
+                hasGroq -> "⚡ Groq Whisper hearing your voice…"
                 profile.isLowBandwidth -> "2G/3G Turbo • listening & replying…"
                 liveFrame != null -> "Crew is watching & replying…"
-                else -> "Crew is replying…"
+                else -> "Crew is listening & replying…"
             }
             try {
+                // PATH 1: Ultra-fast Groq Whisper STT -> immediate transcript echo -> Groq/Gemini reply
+                if (hasGroq) {
+                    val groqTranscript = try {
+                        orchestrator.transcribeWithGroq(wavBytes, settings.value.preferredLanguage)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Groq Whisper failed; falling back to Gemini audio: ${e.message}")
+                        if (!hasGemini) throw e
+                        null
+                    }
+                    if (groqTranscript != null) {
+                        val clean = groqTranscript.trim()
+                        if (clean.isEmpty()) {
+                            _captionText.value = previousCaption
+                            _statusToast.value = "Didn't catch clear words — speak closer"
+                            return@launch
+                        }
+                        if (StopCommandDetector.isStopCommand(clean)) {
+                            executeVoiceStopCommand()
+                            return@launch
+                        }
+                        // Instant visual confirmation so creator KNOWS their voice was heard!
+                        _captionText.value = "You: \"$clean\" • replying…"
+                        repository.addMessage(
+                            projectId = projId,
+                            sender = "CREATOR (HOST)",
+                            agentId = "host",
+                            text = clean,
+                            language = if (MultiAgentOrchestrator.containsBengali(clean)) "BN" else "EN"
+                        )
+                        val result = orchestrator.askCrew(
+                            userMessage = clean,
+                            project = project,
+                            history = messages.value,
+                            mode = _meetingMode.value,
+                            language = settings.value.preferredLanguage,
+                            lockedAgent = _lockedAgent.value,
+                            mutedAgents = currentMuted,
+                            liveCameraFrame = liveFrame,
+                            networkProfile = profile,
+                            trendingVideos = trends.value
+                        )
+                        handleOrchestrationResult(projId, result)
+                        return@launch
+                    }
+                }
+
+                // PATH 2: Gemini single-roundtrip multimodal audio (primary when no Groq key, or fallback)
                 val result = orchestrator.askCrewFromAudio(
                     audioWavBytes = wavBytes,
                     project = project,
@@ -471,9 +558,9 @@ class StudioViewModel(
                     )
                 }
                 if (result.turns.isEmpty()) {
-                    // Noise-only or silence clip — keep UI calm and ready for the next sentence
                     if (transcript.isEmpty()) {
                         _captionText.value = previousCaption
+                        _statusToast.value = "Couldn't hear clearly — speak closer or add Groq key"
                     }
                     return@launch
                 }
@@ -817,7 +904,71 @@ class StudioViewModel(
         orchestrator.resetHealthState()
         repository.settingsStore.clearKeysAndVerification()
         _lastVerificationReport.value = null
-        _statusToast.value = "API keys cleared"
+        _statusToast.value = "Gemini API keys cleared"
+    }
+
+    fun verifyAndSaveGroqKeys(
+        selectedGroqModel: String,
+        rawKeys: List<String>
+    ) {
+        val cleanModel = selectedGroqModel.trim().ifBlank { StudioSettings.DEFAULT_GROQ_MODEL }
+        val cleanKeys = rawKeys.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanKeys.isEmpty()) {
+            repository.settingsStore.updateGroqSettings(
+                groqKeys = emptyList(),
+                selectedGroqModel = cleanModel,
+                isVerified = false,
+                verificationBanner = "",
+                verificationDetail = "",
+                activeModelName = cleanModel
+            )
+            _lastGroqReport.value = null
+            _statusToast.value = "Groq settings cleared"
+            return
+        }
+        viewModelScope.launch {
+            _isVerifyingGroq.value = true
+            _lastGroqReport.value = null
+            try {
+                val report = orchestrator.verifyGroqKeys(cleanKeys, cleanModel)
+                _lastGroqReport.value = report
+                if (report.isSuccess) {
+                    repository.settingsStore.updateGroqSettings(
+                        groqKeys = report.validKeys,
+                        selectedGroqModel = cleanModel,
+                        isVerified = true,
+                        verificationBanner = report.bannerText,
+                        verificationDetail = report.detailText,
+                        activeModelName = report.activeModel
+                    )
+                    _errorBanner.value = null
+                    _captionText.value = "⚡ Groq Turbo active! Whisper STT + instant chat ready with Gemini voices."
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _lastGroqReport.value = VerificationReport(
+                    validKeys = emptyList(),
+                    removedInvalidCount = 0,
+                    rateLimitedKeysCount = 0,
+                    respondingModels = emptyList(),
+                    primaryModel = cleanModel,
+                    activeModel = cleanModel,
+                    bannerText = "",
+                    detailText = e.localizedMessage ?: "Groq verification failed.",
+                    isSuccess = false
+                )
+            } finally {
+                _isVerifyingGroq.value = false
+            }
+        }
+    }
+
+    fun clearAllGroqKeys() {
+        orchestrator.resetGroqHealthState()
+        repository.settingsStore.clearGroqKeysAndVerification()
+        _lastGroqReport.value = null
+        _statusToast.value = "Groq API keys cleared"
     }
 
     private suspend fun handleOrchestrationResult(

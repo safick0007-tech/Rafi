@@ -35,6 +35,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
@@ -771,6 +772,12 @@ fun StudioSettingsSheet(
     verificationReport: VerificationReport?,
     onSaveAndVerify: (TargetLanguage, Boolean, MeetingMode, String, List<String>) -> Unit,
     onClearKeys: () -> Unit,
+    groqKeyStatuses: Map<String, KeyStatus> = emptyMap(),
+    groqActiveModel: String = StudioSettings.DEFAULT_GROQ_MODEL,
+    isVerifyingGroq: Boolean = false,
+    groqVerificationReport: VerificationReport? = null,
+    onSaveAndVerifyGroq: (String, List<String>) -> Unit = { _, _ -> },
+    onClearGroqKeys: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -786,6 +793,22 @@ fun StudioSettingsSheet(
     val parsedKeys = remember(keysText) {
         StudioSettings.parseKeysInput(keysText)
     }
+
+    var selectedGroqModel by remember(settings.selectedGroqModel) {
+        mutableStateOf(settings.selectedGroqModel.ifBlank { StudioSettings.DEFAULT_GROQ_MODEL })
+    }
+    var groqKeysText by remember(settings.groqApiKeys) {
+        mutableStateOf(settings.groqApiKeys.joinToString("\n"))
+    }
+    val parsedGroqKeys = remember(groqKeysText) {
+        StudioSettings.parseKeysInput(groqKeysText)
+    }
+    val showGroqGreenBanner = groqVerificationReport?.isSuccess == true ||
+        (groqVerificationReport == null && settings.isGroqVerified && settings.groqApiKeys.isNotEmpty())
+    val groqBannerTitle = groqVerificationReport?.bannerText?.takeIf { it.isNotBlank() }
+        ?: settings.groqVerificationBanner.ifBlank { StudioSettings.GROQ_VERIFIED_BANNER_TEXT }
+    val groqBannerDetail = groqVerificationReport?.detailText?.takeIf { it.isNotBlank() }
+        ?: settings.groqVerificationDetail
 
     val showGreenBanner = verificationReport?.isSuccess == true ||
         (verificationReport == null && settings.isVerified && settings.apiKeys.isNotEmpty())
@@ -1165,6 +1188,323 @@ fun StudioSettingsSheet(
                     modifier = Modifier
                         .height(50.dp)
                         .testTag("clear_keys_button")
+                ) {
+                    Text("Clear", fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            HorizontalDivider(color = StudioDivider)
+
+            // 6. Groq Turbo Engine Card (Whisper Bengali STT + Instant 6-Agent Chat)
+            val groqAccent = Color(0xFFFB923C)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.Bolt,
+                        contentDescription = null,
+                        tint = groqAccent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Groq Turbo (Voice + Speed)",
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                        color = TextPrimary
+                    )
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = groqAccent.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, groqAccent.copy(alpha = 0.45f))
+                ) {
+                    Text(
+                        text = "Whisper • 0.3s",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = groqAccent,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            if (showGroqGreenBanner) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = LiveGreen.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, LiveGreen.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("groq_verified_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = "Groq verified",
+                            tint = LiveGreen,
+                            modifier = Modifier
+                                .padding(top = 1.dp)
+                                .size(18.dp)
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = groqBannerTitle,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                ),
+                                color = LiveGreen
+                            )
+                            if (groqBannerDetail.isNotBlank()) {
+                                Text(
+                                    text = groqBannerDetail,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp),
+                                    color = TextPrimary.copy(alpha = 0.85f)
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (groqVerificationReport != null && !groqVerificationReport.isSuccess) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = EndCallRed.copy(alpha = 0.15f),
+                    border = BorderStroke(1.dp, EndCallRed.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = groqVerificationReport.detailText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFFCA5A5),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = StudioGlass,
+                border = BorderStroke(1.dp, groqAccent.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Groq API Keys (gsk_..., Comma or New-Line Separated)",
+                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 12.5.sp),
+                        color = TextPrimary
+                    )
+
+                    OutlinedTextField(
+                        value = groqKeysText,
+                        onValueChange = { groqKeysText = it },
+                        placeholder = {
+                            Text(
+                                text = "gsk_...\ngsk_...",
+                                fontSize = 12.sp,
+                                color = TextMuted
+                            )
+                        },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("groq_keys_textarea")
+                    )
+
+                    val groqCount = parsedGroqKeys.size
+                    val groqPillColor = if (groqCount > 0) groqAccent else TextSecondary
+                    val groqPillLabel = when (groqCount) {
+                        0 -> "Optional • Free key at console.groq.com"
+                        1 -> "1 Groq Key Ready • Whisper + Instant Chat"
+                        else -> "$groqCount Groq Keys Active • Auto-Rotation Ready"
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = groqPillColor.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, groqPillColor.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(groqPillColor)
+                            )
+                            Text(
+                                text = groqPillLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = groqPillColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    if (settings.groqApiKeys.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            settings.groqApiKeys.forEachIndexed { idx, rawKey ->
+                                val status = groqKeyStatuses[rawKey]
+                                    ?: if (idx == settings.groqActiveKeyIndex) KeyStatus.ACTIVE else KeyStatus.READY
+                                val dotColor = when (status) {
+                                    KeyStatus.ACTIVE -> LiveGreen
+                                    KeyStatus.RATE_LIMITED -> ThumbnailPrimary
+                                    KeyStatus.INVALID -> EndCallRed
+                                    KeyStatus.READY -> TextSecondary
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color(0x1EFFFFFF),
+                                    border = BorderStroke(1.dp, dotColor.copy(alpha = 0.4f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(dotColor)
+                                        )
+                                        Text(
+                                            text = "Groq #${idx + 1} (${ApiKeyEntry(rawKey).masked()})",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            color = TextPrimary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        StudioSettings.GROQ_MODEL_CHIPS.forEach { option ->
+                            val isSelected = selectedGroqModel.equals(option.fullName, ignoreCase = true)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSelected) groqAccent.copy(alpha = 0.22f) else Color(0x18FFFFFF),
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) groqAccent else StudioGlassBorder
+                                ),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("groq_model_chip_${option.shortLabel}")
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { selectedGroqModel = option.fullName }
+                            ) {
+                                Text(
+                                    text = option.shortLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = if (isSelected) groqAccent else TextPrimary,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "Optional free key from console.groq.com — adds 0.3s Bengali hearing & instant chat alongside Gemini Vision, Trends & 6 studio voices." +
+                            if (groqActiveModel.isNotBlank() && settings.groqApiKeys.isNotEmpty() && !groqActiveModel.equals(selectedGroqModel, ignoreCase = true)) {
+                                "\nCurrently routing via: ${StudioSettings.shortGroqModelName(groqActiveModel)}"
+                            } else {
+                                ""
+                            },
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp, lineHeight = 14.sp),
+                        color = TextSecondary
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = {
+                        onSaveAndVerifyGroq(
+                            selectedGroqModel.ifBlank { StudioSettings.DEFAULT_GROQ_MODEL },
+                            parsedGroqKeys
+                        )
+                    },
+                    enabled = !isVerifyingGroq,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = groqAccent,
+                        contentColor = Color(0xFF1A0D02)
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("save_verify_groq_button")
+                ) {
+                    if (isVerifyingGroq) {
+                        CircularProgressIndicator(
+                            color = Color(0xFF1A0D02),
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Verifying…", fontWeight = FontWeight.Bold, maxLines = 1)
+                    } else {
+                        val n = parsedGroqKeys.size
+                        val keyWord = if (n == 1) "Key" else "Keys"
+                        Text(
+                            text = "Save & Verify $n Groq $keyWord",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        groqKeysText = ""
+                        onClearGroqKeys()
+                    },
+                    enabled = !isVerifyingGroq,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, StudioGlassBorder),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = Color(0xFF141824),
+                        contentColor = TextPrimary
+                    ),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("clear_groq_keys_button")
                 ) {
                     Text("Clear", fontWeight = FontWeight.SemiBold)
                 }

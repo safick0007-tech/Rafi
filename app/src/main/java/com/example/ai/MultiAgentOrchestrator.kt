@@ -41,11 +41,34 @@ data class OrchestrationResult(
 )
 
 class MultiAgentOrchestrator(
-    private val router: GeminiRouter
+    private val router: GeminiRouter,
+    private val groqRouter: GroqRouter? = null
 ) {
     val keyStatuses: StateFlow<Map<String, KeyStatus>> = router.keyStatuses
     val activeModel: StateFlow<String> = router.activeModel
     val routerStatus: StateFlow<String?> = router.routerStatus
+
+    val groqKeyStatuses: StateFlow<Map<String, KeyStatus>>?
+        get() = groqRouter?.keyStatuses
+    val groqActiveModel: StateFlow<String>?
+        get() = groqRouter?.activeModel
+
+    fun hasGroqKeys(): Boolean = groqRouter?.hasKeys() == true
+
+    suspend fun transcribeWithGroq(wavBytes: ByteArray, language: TargetLanguage): String? {
+        val groq = groqRouter ?: return null
+        if (!groq.hasKeys()) return null
+        return groq.transcribeAudio(wavBytes, language)
+    }
+
+    suspend fun verifyGroqKeys(rawKeys: List<String>, primaryModel: String): VerificationReport {
+        val groq = groqRouter ?: throw IllegalStateException("Groq engine unavailable.")
+        return groq.verifyGroqKeys(rawKeys, primaryModel)
+    }
+
+    fun resetGroqHealthState() {
+        groqRouter?.resetHealthState()
+    }
 
     private val systemInstructionText = """
         You are CreatorCrew AI — a live multi-agent production studio for content creators.
@@ -245,6 +268,48 @@ class MultiAgentOrchestrator(
             isAudioInput = false,
             trendingVideos = trendingVideos
         )
+        val wantPromptExpansion = isPromptRequest(userMessage)
+        val needsVision = liveCameraFrame != null && (mentionsCameraVision(userMessage) || !networkProfile.isLowBandwidth)
+
+        // HYBRID TURBO ENGINE: Route through ultra-fast Groq Llama (~0.4s) when Groq keys are active
+        // and the turn doesn't require analyzing a live camera image; auto-fallback to Gemini on any error.
+        val groq = groqRouter
+        if (groq != null && groq.hasKeys() && (!needsVision || networkProfile.isLowBandwidth)) {
+            val groqResult = try {
+                val sysWithSchema = "$systemInstructionText\n\n${buildGroqJsonContract()}"
+                val userPrompt = "$header\n\nCREATOR (HOST): $userMessage"
+                val maxToks = when {
+                    wantPromptExpansion -> 3500
+                    networkProfile.isLowBandwidth -> 700
+                    else -> 2200
+                }
+                val resp = groq.chatCompletions(
+                    systemPrompt = sysWithSchema,
+                    userPrompt = userPrompt,
+                    temperature = if (mode == MeetingMode.FUN) 0.88 else 0.72,
+                    maxTokens = maxToks,
+                    preferFastestModel = networkProfile.isLowBandwidth && !wantPromptExpansion
+                )
+                if (resp.rotatedMessage != null) {
+                    router.setRouterStatus(resp.rotatedMessage)
+                }
+                parseOrchestrationJson(
+                    jsonText = resp.contentJson,
+                    lockedAgent = forcedSingleAgent,
+                    allowedAgents = allowedAgents,
+                    usedKeyIndex = resp.usedKeyIndex,
+                    usedModel = "groq/${resp.usedModel}",
+                    rotatedMessage = resp.rotatedMessage,
+                    isAudioInput = false
+                )
+            } catch (e: Exception) {
+                android.util.Log.w("Orchestrator", "Groq chat failed; auto-failing back to Gemini: ${e.message}")
+                router.setRouterStatus("Groq busy • switched to Gemini")
+                null
+            }
+            if (groqResult != null) return groqResult
+        }
+
         val parts = JSONArray().put(
             JSONObject().put("text", "$header\n\nCREATOR (HOST): $userMessage")
         )
@@ -262,9 +327,27 @@ class MultiAgentOrchestrator(
             temperature = if (mode == MeetingMode.FUN) 0.88 else 0.72,
             networkProfile = networkProfile,
             isAudioInput = false,
-            expandTokenBudget = isPromptRequest(userMessage)
+            expandTokenBudget = wantPromptExpansion
         )
     }
+
+    private fun buildGroqJsonContract(): String = """
+        STRICT JSON OUTPUT FORMAT (reply with ONLY a raw valid JSON object, no markdown fences):
+        {
+          "turns": [
+            {
+              "agent": "<exact label from: Riya — Research & Idea Agent | Saif — Script & Voice Agent | Tania — YouTube Agent | Rahul — Facebook Agent | Soniya — Thumbnail Agent | Raju — Editor Agent>",
+              "text": "<crisp spoken line without markdown/emojis>",
+              "language": "BN" or "EN",
+              "artifactCategory": "<optional: RESEARCH | SCRIPT | YOUTUBE_SEO | FACEBOOK_PACK | THUMBNAIL_AUDIT | VIDEO_AUDIT | PROMPTS>",
+              "artifactTitle": "<optional short title>",
+              "artifactContent": "<optional full detailed prompt/script/SEO pack>",
+              "score": <optional integer 0-10>
+            }
+          ],
+          "memorySummary": "<concise cumulative project summary under 280 chars>"
+        }
+    """.trimIndent()
 
     /**
      * Single-roundtrip multimodal voice turn: sends the raw zero-beep AudioRecord WAV clip
@@ -719,6 +802,15 @@ class MultiAgentOrchestrator(
                 "storyboard", "scene", "script", "seo", "veo", "sora", "runway", "kling",
                 "প্রম্পট", "প্রমোট", "সিনেমাটিক", "অ্যানিমেশন", "এনিমেশন", "মোশন",
                 "থ্রিডি", "টুডি", "ভিডিও তৈরি", "ভিডিও বানা", "স্ক্রিপ্ট"
+            ).any { lower.contains(it) }
+        }
+
+        fun mentionsCameraVision(text: String): Boolean {
+            val lower = text.lowercase()
+            return listOf(
+                "camera", "look", "see me", "holding", "hand", "outfit", "face", "room",
+                "lighting", "expression", "watching", "background",
+                "দেখো", "দেখ", "ক্যামেরা", "হাতে", "চেহারা", "কেমন লাগছে", "লাইটিং", "পোশাক", "এটা কি"
             ).any { lower.contains(it) }
         }
     }

@@ -13,23 +13,25 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
 private const val VAD_TAG = "SilentVadAudioEngine"
 private const val FRAME_MS = 20
-private const val PRE_ROLL_FRAMES = 12          // 240ms pre-roll so first syllable is never clipped
-private const val START_CONFIRM_FRAMES = 3      // 60ms sustained voice to trigger normal recording
-private const val BARGE_IN_CONFIRM_FRAMES = 14  // 280ms sustained loud voice to interrupt agents
-private const val END_SILENCE_MS = 680L         // Crisp ~0.68s end-of-speech for instant replies
-private const val MIN_UTTERANCE_MS = 280L       // Ignore tiny taps/clicks
+private const val PRE_ROLL_FRAMES = 14          // 280ms pre-roll so first syllable is never clipped
+private const val START_CONFIRM_FRAMES = 2      // 40ms ultra-snappy voice start trigger
+private const val BARGE_IN_CONFIRM_FRAMES = 10  // 200ms sustained loud voice to interrupt agents
+private const val END_SILENCE_MS = 620L         // Crisp ~0.62s end-of-speech for instant replies
+private const val MIN_UTTERANCE_MS = 220L       // Captures short calls like "Riya" / "রিয়া" / "চুপ"
 private const val MAX_UTTERANCE_MS = 15_000L    // Safety cap to keep uploads snappy on 2G/3G
 
 /**
- * 100% Zero-Beep Voice Activity Detection (VAD) engine built directly on Android AudioRecord.
- * Never invokes SpeechRecognizer, completely eliminating start/restart/stop mic beep chimes
- * on Xiaomi/Redmi/Samsung/Vivo/Pixel devices, and attaches hardware AEC/NS/AGC when available.
+ * 100% Zero-Beep High-Sensitivity Voice Activity Detection (VAD) engine built directly on
+ * Android AudioRecord. Prefers VOICE_RECOGNITION / MIC (no telephony gain-crush!), applies
+ * adaptive noise tracking + software peak normalization so Groq Whisper & Gemini always hear
+ * crisp, studio-loud Bengali/English speech even on quiet phone mics.
  */
 class SilentVadAudioEngine(
     private val onSpeechStarted: () -> Unit,
@@ -37,6 +39,7 @@ class SilentVadAudioEngine(
     private val onUtteranceReady: (wavBytes: ByteArray, sampleRateHz: Int) -> Unit,
     private val onListeningStateChanged: (isRunning: Boolean) -> Unit,
     private val onRmsLevel: (normalized: Float) -> Unit = {},
+    private val onSpeechEnded: () -> Unit = {},
     private val onError: (message: String) -> Unit = {}
 ) {
     private val isRunning = AtomicBoolean(false)
@@ -55,7 +58,7 @@ class SilentVadAudioEngine(
     }
 
     /**
-     * Temporarily pauses utterance emission while Gemini is processing, keeping hardware mic warm
+     * Temporarily pauses utterance emission while AI is processing, keeping hardware mic warm
      * (zero restart beep!).
      */
     fun setPausedForProcessing(paused: Boolean) {
@@ -105,15 +108,18 @@ class SilentVadAudioEngine(
         }
         workerThread?.interrupt()
         workerThread = null
+        onRmsLevel(0f)
         onListeningStateChanged(false)
     }
 
     @SuppressLint("MissingPermission")
     private fun createBestAudioRecord(sampleRateHz: Int, bufferBytes: Int): AudioRecord? {
+        // VOICE_RECOGNITION & MIC preserve natural speaking volume on Xiaomi/Redmi/Samsung/Vivo/Pixel.
+        // VOICE_COMMUNICATION is last fallback because many OEMs attenuate its gain heavily.
         val sources = listOf(
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            MediaRecorder.AudioSource.MIC
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION
         )
         for (source in sources) {
             try {
@@ -207,15 +213,14 @@ class SilentVadAudioEngine(
         val preRoll = ArrayDeque<ShortArray>(PRE_ROLL_FRAMES + 1)
         val utterancePcm = ByteArrayOutputStream(sampleRateHz * 2 * 5)
 
-        var noiseFloor = 220.0
+        // Start with realistic quiet-room noise floor so soft voices trigger immediately
+        var noiseFloor = 95.0
         var inSpeech = false
         var speechConfirmCount = 0
         var speechFramesCount = 0
         var silenceAccumMs = 0L
         var utteranceElapsedMs = 0L
         var levelTick = 0
-
-        val endSilenceFramesMs = END_SILENCE_MS
 
         try {
             while (isRunning.get() && !Thread.currentThread().isInterrupted) {
@@ -235,34 +240,37 @@ class SilentVadAudioEngine(
                         utteranceElapsedMs = 0L
                     }
                     preRoll.clear()
+                    levelTick++
+                    if (levelTick % 4 == 0) onRmsLevel(0f)
                     continue
                 }
 
                 val rms = computeRms(frameShorts, readCount)
                 val zcr = computeZeroCrossingRate(frameShorts, readCount)
-
                 val isSpeakingAgentNow = agentsSpeakingFlag
-                // Voice likelihood: human speech has moderate ZCR (avoids low thumps / DC clicks)
-                val voiceLikeZcr = zcr in 0.015f..0.48f
 
-                val normalThreshold = max(noiseFloor * 2.55, 580.0)
-                val bargeInThreshold = max(noiseFloor * 4.6, 2250.0)
+                // Broadened ZCR window to never miss low male voices or breathy Bengali consonants
+                val voiceLikeZcr = zcr in 0.008f..0.55f
+
+                // High-sensitivity thresholds that reliably catch normal speaking voice at arm's length
+                val normalThreshold = max(noiseFloor * 2.05, 210.0)
+                val bargeInThreshold = max(noiseFloor * 3.8, 1250.0)
                 val activeThreshold = if (isSpeakingAgentNow) bargeInThreshold else normalThreshold
                 val requiredConfirmFrames = if (isSpeakingAgentNow) BARGE_IN_CONFIRM_FRAMES else START_CONFIRM_FRAMES
 
-                val frameIsSpeech = (rms > activeThreshold) && (voiceLikeZcr || rms > activeThreshold * 1.45)
+                val frameIsSpeech = (rms > activeThreshold) && (voiceLikeZcr || rms > activeThreshold * 1.35)
 
-                // Emit smooth RMS level occasionally for UI feedback
+                // Sensitive live level meter so user visually sees mic picking up every syllable
                 levelTick++
-                if (levelTick % 3 == 0) {
-                    val norm = ((rms - 150.0) / 2800.0).toFloat().coerceIn(0f, 1f)
+                if (levelTick % 2 == 0) {
+                    val norm = ((rms - 65.0) / 1350.0).toFloat().coerceIn(0f, 1f)
                     onRmsLevel(norm)
                 }
 
-                // Keep noise floor adapting slowly during quiet periods (only when agents aren't talking)
-                if (!inSpeech && !isSpeakingAgentNow && rms < activeThreshold * 0.95) {
-                    noiseFloor = (noiseFloor * 0.96) + (rms * 0.04)
-                    noiseFloor = noiseFloor.coerceIn(120.0, 900.0)
+                // Slowly adapt ambient noise floor during quiet periods
+                if (!inSpeech && !isSpeakingAgentNow && rms < activeThreshold * 0.92) {
+                    noiseFloor = (noiseFloor * 0.95) + (rms * 0.05)
+                    noiseFloor = noiseFloor.coerceIn(45.0, 500.0)
                 }
 
                 val frameCopy = if (readCount == frameShorts.size) {
@@ -303,20 +311,19 @@ class SilentVadAudioEngine(
                         speechConfirmCount = 0
                     }
                 } else {
-                    // Already recording active speech utterance
                     appendShortsAsLittleEndian(utterancePcm, frameCopy)
                     speechFramesCount++
                     utteranceElapsedMs += FRAME_MS
 
-                    // Slightly lower sustain threshold once inside speech so soft trailing syllables survive
-                    val sustainThreshold = max(noiseFloor * 1.9, 410.0)
+                    // Generous sustain threshold so soft trailing Bengali words survive intact
+                    val sustainThreshold = max(noiseFloor * 1.5, 145.0)
                     if (rms > sustainThreshold) {
                         silenceAccumMs = 0L
                     } else {
                         silenceAccumMs += FRAME_MS
                     }
 
-                    val reachedSilenceEnd = silenceAccumMs >= endSilenceFramesMs
+                    val reachedSilenceEnd = silenceAccumMs >= END_SILENCE_MS
                     val reachedMaxLen = utteranceElapsedMs >= MAX_UTTERANCE_MS
 
                     if (reachedSilenceEnd || reachedMaxLen) {
@@ -328,9 +335,11 @@ class SilentVadAudioEngine(
                         speechFramesCount = 0
                         silenceAccumMs = 0L
                         utteranceElapsedMs = 0L
+                        onSpeechEnded()
 
                         if (totalSpeechMs >= MIN_UTTERANCE_MS && rawPcm.isNotEmpty() && !pauseCaptureFlag) {
-                            val wav = wrapPcm16MonoToWav(rawPcm, sampleRateHz)
+                            val normalizedPcm = normalizePcm16Mono(rawPcm)
+                            val wav = wrapPcm16MonoToWav(normalizedPcm, sampleRateHz)
                             onUtteranceReady(wav, sampleRateHz)
                         }
                     }
@@ -351,8 +360,39 @@ class SilentVadAudioEngine(
             try {
                 rec?.release()
             } catch (_: Exception) { }
+            onRmsLevel(0f)
             onListeningStateChanged(false)
         }
+    }
+
+    /**
+     * Softly boosts quiet phone microphone recordings so Whisper & Gemini receive clear,
+     * studio-loud speech without clipping or harsh distortion.
+     */
+    private fun normalizePcm16Mono(pcm: ByteArray): ByteArray {
+        val sampleCount = pcm.size / 2
+        if (sampleCount == 0) return pcm
+        var peak = 0
+        var i = 0
+        while (i + 1 < pcm.size) {
+            val s = ((pcm[i + 1].toInt() shl 8) or (pcm[i].toInt() and 0xFF)).toShort().toInt()
+            val mag = abs(s)
+            if (mag > peak) peak = mag
+            i += 2
+        }
+        // Only boost meaningful voice clips (ignore near-silent static)
+        if (peak < 320 || peak >= 22_000) return pcm
+        val gain = (22_000f / peak.toFloat()).coerceIn(1.0f, 5.5f)
+        val out = ByteArray(pcm.size)
+        i = 0
+        while (i + 1 < pcm.size) {
+            val s = ((pcm[i + 1].toInt() shl 8) or (pcm[i].toInt() and 0xFF)).toShort().toInt()
+            val boosted = (s * gain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            out[i] = (boosted and 0xFF).toByte()
+            out[i + 1] = ((boosted ushr 8) and 0xFF).toByte()
+            i += 2
+        }
+        return out
     }
 
     private fun computeRms(samples: ShortArray, count: Int): Double {
@@ -410,13 +450,13 @@ class SilentVadAudioEngine(
         bb.put('m'.code.toByte())
         bb.put('t'.code.toByte())
         bb.put(' '.code.toByte())
-        bb.putInt(16)                     // Subchunk1Size (PCM)
-        bb.putShort(1.toShort())          // AudioFormat (PCM = 1)
-        bb.putShort(1.toShort())          // NumChannels (Mono = 1)
-        bb.putInt(sampleRateHz)           // SampleRate
-        bb.putInt(byteRate)               // ByteRate
-        bb.putShort(2.toShort())          // BlockAlign
-        bb.putShort(16.toShort())         // BitsPerSample
+        bb.putInt(16)
+        bb.putShort(1.toShort())
+        bb.putShort(1.toShort())
+        bb.putInt(sampleRateHz)
+        bb.putInt(byteRate)
+        bb.putShort(2.toShort())
+        bb.putShort(16.toShort())
 
         bb.put('d'.code.toByte())
         bb.put('a'.code.toByte())

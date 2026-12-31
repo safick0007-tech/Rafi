@@ -316,12 +316,22 @@ data class StudioSettings(
     val activeKeyIndex: Int = 0,
     val isVerified: Boolean = false,
     val verificationBanner: String = "",
-    val verificationDetail: String = ""
+    val verificationDetail: String = "",
+    val groqApiKeys: List<String> = emptyList(),
+    val groqActiveKeyIndex: Int = 0,
+    val selectedGroqModel: String = DEFAULT_GROQ_MODEL,
+    val groqActiveModelName: String = DEFAULT_GROQ_MODEL,
+    val isGroqVerified: Boolean = false,
+    val groqVerificationBanner: String = "",
+    val groqVerificationDetail: String = ""
 ) {
     companion object {
         const val DEFAULT_MODEL = "gemini-3.8-flash"
+        const val DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
         const val VERIFIED_BANNER_TEXT =
             "Verified – Key is valid. Live voice is available (Gemini 3.8 Live)"
+        const val GROQ_VERIFIED_BANNER_TEXT =
+            "Verified – Groq Turbo active (Whisper STT + instant chat)"
 
         val MODEL_CHIPS = listOf(
             ModelChipOption("3.8-flash", "gemini-3.8-flash"),
@@ -329,6 +339,20 @@ data class StudioSettings(
             ModelChipOption("3.5-flash-lite", "gemini-3.5-flash-lite"),
             ModelChipOption("2.5-flash-lite", "gemini-2.5-flash-lite"),
             ModelChipOption("2.5-pro", "gemini-2.5-pro")
+        )
+
+        val GROQ_MODEL_CHIPS = listOf(
+            ModelChipOption("llama-3.3-70b", "llama-3.3-70b-versatile"),
+            ModelChipOption("llama-3.1-8b", "llama-3.1-8b-instant"),
+            ModelChipOption("gpt-oss-120b", "openai/gpt-oss-120b"),
+            ModelChipOption("qwen3-32b", "qwen/qwen3-32b")
+        )
+
+        val GROQ_FALLBACK_PRIORITY = listOf(
+            "llama-3.3-70b-versatile",
+            "openai/gpt-oss-120b",
+            "qwen/qwen3-32b",
+            "llama-3.1-8b-instant"
         )
 
         val SUPPORTED_MODELS = MODEL_CHIPS.map { it.fullName }
@@ -341,6 +365,9 @@ data class StudioSettings(
 
         fun shortModelName(fullModel: String): String =
             fullModel.trim().removePrefix("models/").removePrefix("gemini-")
+
+        fun shortGroqModelName(fullModel: String): String =
+            fullModel.trim().substringAfter('/').removeSuffix("-versatile").removeSuffix("-instant")
 
         fun parseKeysInput(raw: String): List<String> =
             raw.split(',', '\n', '\r', ';', ' ', '\t')

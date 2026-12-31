@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -62,6 +63,8 @@ fun CameraHostCard(
     hasCameraPermission: Boolean,
     projectTitle: String,
     isListening: Boolean,
+    micLevel: Float = 0f,
+    isHearingVoice: Boolean = false,
     trendCount: Int = 0,
     onOpenTrends: () -> Unit = {},
     onRegisterFrameCapture: ((() -> Bitmap?)?) -> Unit = {},
@@ -161,30 +164,71 @@ fun CameraHostCard(
             )
         }
 
-        // Subtle live indicator chip top-right when mic is listening or showing active project name
+        // Subtle live indicator chip top-right showing mic level meter & hearing confirmation
+        val statusAccent = when {
+            isHearingVoice -> Color(0xFFFBBF24)
+            isListening -> Color(0xFF22C55E)
+            else -> Color(0xFF60A5FA)
+        }
+        val statusLabel = when {
+            isHearingVoice -> stringResource(R.string.badge_hearing_you)
+            isListening -> "LISTENING…"
+            else -> projectTitle.take(20)
+        }
         Surface(
             shape = CircleShape,
-            color = Color(0x88121622),
-            border = BorderStroke(1.dp, if (isListening) Color(0xAA22C55E) else Color(0x33FFFFFF)),
+            color = if (isHearingVoice) Color(0xCC1E1A0B) else Color(0x88121622),
+            border = BorderStroke(
+                width = if (isHearingVoice) 1.5.dp else 1.dp,
+                color = if (isListening || isHearingVoice) statusAccent.copy(alpha = 0.85f) else Color(0x33FFFFFF)
+            ),
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(12.dp)
+                .testTag("mic_status_badge")
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(if (isListening) Color(0xFF22C55E) else Color(0xFF60A5FA))
-                )
+                if (isListening || isHearingVoice) {
+                    val lvl = micLevel.coerceIn(0f, 1f)
+                    val barHeights = listOf(
+                        (4f + lvl * 8f).dp,
+                        (5f + lvl * 12f).dp,
+                        (4f + lvl * 9f).dp
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.height(14.dp)
+                    ) {
+                        barHeights.forEach { barH ->
+                            Box(
+                                modifier = Modifier
+                                    .width(2.5.dp)
+                                    .height(barH)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(statusAccent)
+                            )
+                        }
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(statusAccent)
+                    )
+                }
                 Text(
-                    text = if (isListening) "LISTENING…" else projectTitle.take(20),
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                    color = TextPrimary,
+                    text = statusLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 9.5.sp,
+                        fontWeight = if (isHearingVoice) FontWeight.Bold else FontWeight.Medium
+                    ),
+                    color = if (isHearingVoice) statusAccent else TextPrimary,
                     maxLines = 1
                 )
             }
