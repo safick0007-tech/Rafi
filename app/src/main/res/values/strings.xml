@@ -7,6 +7,13 @@
     <string name="mode_deep">Deep</string>
     <string name="mode_fun">Fun</string>
     <string name="badge_vision_on">Vision ON</string>
+    <string name="badge_vision_off">Vision OFF</string>
+    <string name="badge_auto_chat_on">∞ Auto Chat</string>
+    <string name="badge_auto_chat_off">1 Round</string>
+    <string name="ai_boss_title">AI STUDIO HOST</string>
+    <string name="ai_boss_subtitle_idle">Voice Only • Listening to your words</string>
+    <string name="ai_boss_subtitle_hearing">Hearing your voice clearly…</string>
+    <string name="ai_boss_subtitle_speaking">6 Agents Discussing Live</string>
     <string name="badge_trends">Trends</string>
     <string name="badge_hearing_you">HEARING YOU…</string>
     <string name="cd_settings">Studio settings</string>

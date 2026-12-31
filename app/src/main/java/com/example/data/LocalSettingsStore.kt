@@ -248,6 +248,20 @@ class LocalSettingsStore(context: Context) {
 
     fun getGroqActiveKeyIndex(): Int = _settings.value.groqActiveKeyIndex
 
+    // Default FALSE so agents listen 100% to the creator's words instead of commenting on camera
+    fun isVisionEnabled(): Boolean = prefs.getBoolean(KEY_VISION_ENABLED, false)
+
+    fun setVisionEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_VISION_ENABLED, enabled).apply()
+    }
+
+    // Default TRUE so all 6 agents naturally banter round after round until told to stop
+    fun isUnlimitedDiscussionEnabled(): Boolean = prefs.getBoolean(KEY_UNLIMITED_DISCUSSION, true)
+
+    fun setUnlimitedDiscussionEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_UNLIMITED_DISCUSSION, enabled).apply()
+    }
+
     private companion object {
         const val PREFS_NAME = "creator_crew_local_prefs"
         const val KEY_LANG = "preferred_language"
@@ -268,5 +282,8 @@ class LocalSettingsStore(context: Context) {
         const val KEY_GROQ_VERIFIED = "groq_keys_verified"
         const val KEY_GROQ_VERIFIED_BANNER = "groq_verified_banner"
         const val KEY_GROQ_VERIFIED_DETAIL = "groq_verified_detail"
+
+        const val KEY_VISION_ENABLED = "live_vision_enabled"
+        const val KEY_UNLIMITED_DISCUSSION = "unlimited_discussion_enabled"
     }
 }

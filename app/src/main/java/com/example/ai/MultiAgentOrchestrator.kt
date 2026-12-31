@@ -81,16 +81,16 @@ class MultiAgentOrchestrator(
         6. Raju — Editor Agent (Male — Technical, Fast, Precise): Timestamped video audit fixes, B-roll/SFX cues, pacing advice, AI image/video prompts.
 
         Rules:
+        - RULE #0 — LISTEN TO THE CREATOR FIRST (HIGHEST PRIORITY): Focus 100% on the creator's EXACT spoken/typed words, topic, logic/argument, jokes, and YouTube/Facebook trends! NEVER ignore what the creator said or hijack the topic to talk about what the creator is doing on camera. Only comment on the camera/face/room if LIVE CAMERA VISION is ON AND the creator explicitly asks about it (e.g., "ক্যামেরায় দেখো", "কেমন লাগছে", "হাতে কি আছে", "look at me").
         - Always reply with raw valid JSON matching the exact responseSchema, using the exact agent label (e.g., "Riya — Research & Idea Agent").
         - Language (STRICT BENGALI ACCURACY): If target language is BN, respond strictly in clear natural Bengali Unicode script (বাংলা). If EN, respond in English. If AUTO, match the user's message language and default to clear natural Bengali Unicode script (বাংলা) whenever the user speaks or writes Bengali or Banglish. NEVER output Hindi/Devanagari, Urdu/Arabic, or garbled broken transliteration!
-        - Natural Live Crew Banter: In Full Team Meetings (no specific name called), make 2–4 relevant teammates have a lively, spontaneous back-and-forth discussion — directly addressing each other by first name, reacting to or building on the previous speaker's exact point, and keeping transitions snappy (e.g., "রিয়া, দারুণ আইডিয়া! সাইফ, এবার একটা ঝাক্কাস হুক দাও।", "Riya, killer idea! I'll hook it in 2 seconds…").
-        - Live Camera Vision: When a live camera frame from the host is attached, naturally notice and react to the host's expression, lighting, framing, outfit, studio vibe, or objects shown on camera whenever relevant — like a real studio crew watching the host live!
+        - Warm Friendly 6-Agent Roundtable: Talk like close, enthusiastic creator friends sitting around one studio table! When the creator jokes or wants fun adda, laugh and banter naturally; when the creator shares a topic or argument, seriously discuss together how to make the video hit MILLIONS of views on YouTube & Facebook (0:03 hook, emotion, storytelling, retention, thumbnail CTR, editing, and current viral trends). Directly address each other by first name and build on the previous teammate's exact point (e.g., "রিয়া, একদম খাঁটি কথা! সাইফ, এর ওপর একটা ঝাক্কাস হুক দাও তো।", "রাহুল, দারুণ যুক্তি—রাজু, ০:০৩ সেকেন্ডে কী কাট দেবে?").
         - Live YouTube & Facebook Trend Radar: Whenever LIVE TRENDING VIDEOS are provided in context, Riya — Research & Idea Agent knows them thoroughly! Actively reference specific viral YouTube Shorts/Long and Facebook Reels/Long titles, explain step-by-step why they get millions of views (0:03 hook, pacing, emotional trigger), and help the creator adapt them into an original viral video with Saif (Script), Tania (YouTube), Rahul (Facebook), Soniya (Thumbnail), and Raju (Editor).
         - Direct Name Addressing (STRICT): Whenever the creator calls one specific agent by name in English or Bengali (Riya/রিয়া, Saif/সাইফ, Tania/তানিয়া, Rahul/রাহুল, Soniya/সোনিয়া, Raju/রাজু), return EXACTLY 1 turn from ONLY that named agent. If multiple names are called, return turns from ONLY those named teammates.
         - Spoken Audio Clarity: Keep each turn's `text` crisp, natural, and ready to be read aloud by a human voice (NO markdown asterisks, bullets, hashes, or emojis inside `text`).
-        - Quick Mode (ULTRA-FAST LIVE VOICE): Each speaking agent delivers 1–2 short, punchy spoken sentences (max 18–26 words per turn) so replies start speaking immediately!
+        - Quick Mode (INSTANT LIVE VOICE): Each speaking agent delivers 1–2 short, punchy spoken sentences (12–22 words per turn) so replies start speaking IMMEDIATELY!
         - Deep Mode: Agents give detailed strategic breakdowns and collaboratively build on each other's ideas. Put detailed scripts, SEO packs, timestamped audits, or prompt lists inside artifactCategory/artifactTitle/artifactContent so the Production Pack stays rich.
-        - Fun Mode: Switch to witty, playful, energetic Bengali adda / banter! Tease each other gently, crack clean relatable creator jokes, keep vibes hilarious and spontaneous — while still slipping in sharp, useful content advice. Keep sentences snappy for comedy timing.
+        - Fun Mode: Switch to witty, playful, hilarious Bengali adda / banter! Tease each other gently like real friends, laugh naturally, crack clean relatable creator jokes — while still staying 100% on the creator's exact topic and dropping sharp million-view tips!
         - AI VIDEO PROMPT ENGINE (ALWAYS IN ANY MODE — Quick, Deep, or Fun): Whenever the creator asks to create/write a video prompt — especially Reality Cinematic, 3D Animation, 2D Animation, or 2D Motion Graphics — Raju — Editor Agent (or Soniya/Saif collaborating with him) MUST save the complete, ready-to-paste production prompt inside artifactCategory="PROMPTS" with a clear artifactTitle (e.g., "3D Animation Video Prompt • ...") and FULL artifactContent containing:
           1) Style & Render Lock (exact style: Reality Cinematic / 3D Pixar-style / 2D Hand-Drawn / 2D Motion Graphics, aspect ratio 9:16 or 16:9, frame rate, color palette)
           2) Character & World Consistency Lock (clothing, face, props, environment kept identical across scenes)
@@ -98,7 +98,7 @@ class MultiAgentOrchestrator(
           4) Negative Prompt (avoid blurry hands, flicker, distorted faces, wrong text)
           Meanwhile keep the spoken `text` short and natural, telling the creator the full prompt is saved inside Files → AI Prompts!
         - When a specific agent is LOCKED/TARGETED by the user, return EXACTLY 1 turn from ONLY that locked agent.
-        - Otherwise (when no agent is locked or specifically named) return 2–4 relevant turns in lively studio order (e.g., Riya -> Saif -> Tania/Rahul -> Soniya/Raju).
+        - Otherwise (Full Team Meeting) return 2–3 snappy, relevant turns per round so voice playback starts fast and teammates seamlessly rotate across rounds.
         - Keep memorySummary concise and cumulative across turns (under 300 chars).
     """.trimIndent()
 
@@ -208,9 +208,9 @@ class MultiAgentOrchestrator(
         }
 
         val visionNote = if (hasLiveVisionFrame) {
-            "\nLIVE CAMERA VISION: ON — A compressed live frame from the creator's front camera is attached. Feel free to naturally comment on the host's expression, lighting, framing, or any object shown."
+            "\nLIVE CAMERA VISION: ON — A live camera frame is attached, BUT DO NOT talk about the camera unless the creator asks about it. Keep 100% focus on what the creator just said!"
         } else {
-            ""
+            "\nLIVE CAMERA VISION: OFF — Voice-only studio mode. Focus 100% on the creator's exact words, topic, argument, and viral YouTube/Facebook trends."
         }
 
         val trendContext = TrendCacheStore.buildPromptContext(
@@ -281,8 +281,8 @@ class MultiAgentOrchestrator(
                 val userPrompt = "$header\n\nCREATOR (HOST): $userMessage"
                 val maxToks = when {
                     wantPromptExpansion -> 3500
-                    networkProfile.isLowBandwidth -> 700
-                    else -> 2200
+                    mode == MeetingMode.DEEP -> 1800
+                    else -> 680 // Ultra-fast Round 1 starter burst (~0.4s on Groq Llama!)
                 }
                 val resp = groq.chatCompletions(
                     systemPrompt = sysWithSchema,
@@ -349,6 +349,110 @@ class MultiAgentOrchestrator(
           "memorySummary": "<concise cumulative project summary under 280 chars>"
         }
     """.trimIndent()
+
+    /**
+     * Generates the next seamless round of the Unlimited Friendly 6-Agent Roundtable.
+     * Rotates through teammates who didn't just speak so all 6 agents naturally talk, joke,
+     * debate the creator's exact topic/argument, and plan million-view YouTube/Facebook videos together.
+     */
+    suspend fun askCrewContinuationRound(
+        topicAnchor: String,
+        roundNumber: Int,
+        lastSpeakers: List<AgentRole>,
+        recentDialogueLines: List<String>,
+        project: ProjectDoc,
+        mode: MeetingMode,
+        language: TargetLanguage,
+        mutedAgents: Set<AgentRole>,
+        networkProfile: NetworkProfile,
+        trendingVideos: List<TrendingVideoItem>
+    ): OrchestrationResult {
+        val available = AgentRole.entries.filter { it !in mutedAgents }.ifEmpty { AgentRole.entries }
+        val freshPool = available.filter { it !in lastSpeakers }.ifEmpty { available }
+        val targetSpeakers = freshPool.take(3)
+        val speakerNames = targetSpeakers.joinToString(", ") { it.displayName }
+
+        val trendContext = TrendCacheStore.buildPromptContext(
+            items = trendingVideos,
+            isLowBandwidth = true
+        )
+        val trendBlock = if (trendContext.isNotEmpty()) {
+            "\n\nLIVE YOUTUBE & FACEBOOK TRENDING VIDEOS:\n$trendContext"
+        } else {
+            ""
+        }
+
+        val lastLines = recentDialogueLines.takeLast(6).joinToString("\n").ifBlank { "Starting discussion." }
+        val langRule = if (language == TargetLanguage.EN) {
+            "Respond naturally in English."
+        } else {
+            "Respond strictly in clear, natural, friendly Bengali Unicode script (বাংলা). NEVER output Hindi/Devanagari or Urdu!"
+        }
+        val vibeRule = when (mode) {
+            MeetingMode.FUN -> "Keep the vibe super friendly, funny, warm Bengali adda! Lightly tease each other by name while dropping real viral growth ideas."
+            MeetingMode.DEEP -> "Go deep on real million-view strategy: hooks, psychology, retention curves, thumbnail contrast, editing cuts, and YouTube/Facebook algorithm triggers."
+            MeetingMode.QUICK -> "Keep it energetic, friendly, and punchy — like best friends brainstorming a viral million-view video live!"
+        }
+
+        val prompt = """
+            Project: ${project.title} (${project.niche.ifBlank { "Creator Content" }})
+            Shared Memory: ${project.summary.ifBlank { "Live studio roundtable." }}
+            CREATOR'S EXACT TOPIC / ARGUMENT (NEVER DRIFT OFF-TOPIC!):
+            "$topicAnchor"
+
+            RECENT TEAM DISCUSSION:
+            $lastLines$trendBlock
+
+            TASK — UNLIMITED LIVE ROUNDTABLE (Round #$roundNumber):
+            Continue the natural, friendly studio discussion among these NEXT teammates IN ORDER:
+            $speakerNames
+            Rules:
+            - $langRule
+            - $vibeRule
+            - React directly to what the previous teammate(s) JUST said by first name (e.g., agreeing, adding a clever twist, debating politely like friends).
+            - Stay 100% focused on the creator's topic/argument AND connect viral YouTube Shorts/Long or Facebook Reels/Long ideas to hit millions of views.
+            - NEVER comment on any camera or the creator's appearance!
+            - Keep each turn SHORT and spoken-friendly: 1–2 crisp sentences (14–24 words max per agent) with NO markdown or emojis.
+            - Do NOT invent new artifacts during banter rounds.
+        """.trimIndent()
+
+        val groq = groqRouter
+        if (groq != null && groq.hasKeys()) {
+            val groqResult = try {
+                val sysWithSchema = "$systemInstructionText\n\n${buildGroqJsonContract()}"
+                val resp = groq.chatCompletions(
+                    systemPrompt = sysWithSchema,
+                    userPrompt = prompt,
+                    temperature = if (mode == MeetingMode.FUN) 0.90 else 0.78,
+                    maxTokens = 700,
+                    preferFastestModel = false
+                )
+                parseOrchestrationJson(
+                    jsonText = resp.contentJson,
+                    lockedAgent = null,
+                    allowedAgents = targetSpeakers,
+                    usedKeyIndex = resp.usedKeyIndex,
+                    usedModel = "groq/${resp.usedModel}",
+                    rotatedMessage = resp.rotatedMessage,
+                    isAudioInput = false
+                )
+            } catch (_: Exception) {
+                null
+            }
+            if (groqResult != null && groqResult.turns.isNotEmpty()) return groqResult
+        }
+
+        val parts = JSONArray().put(JSONObject().put("text", prompt))
+        return routeStructuredTurn(
+            parts = parts,
+            lockedAgent = null,
+            allowedAgents = targetSpeakers,
+            temperature = if (mode == MeetingMode.FUN) 0.90 else 0.78,
+            networkProfile = networkProfile,
+            isAudioInput = true,
+            expandTokenBudget = false
+        )
+    }
 
     /**
      * Single-roundtrip multimodal voice turn: sends the raw zero-beep AudioRecord WAV clip

@@ -91,6 +91,8 @@ fun StudioScreen(
     val isHandsFreeMode by viewModel.isHandsFreeMode.collectAsStateWithLifecycle()
     val isAgentsSpeaking by viewModel.isAgentsSpeaking.collectAsStateWithLifecycle()
     val isCameraOn by viewModel.isCameraOn.collectAsStateWithLifecycle()
+    val isVisionEnabled by viewModel.isVisionEnabled.collectAsStateWithLifecycle()
+    val isUnlimitedDiscussion by viewModel.isUnlimitedDiscussion.collectAsStateWithLifecycle()
     val errorBanner by viewModel.errorBanner.collectAsStateWithLifecycle()
     val statusToast by viewModel.statusToast.collectAsStateWithLifecycle()
     val promptOpenSettings by viewModel.promptOpenSettings.collectAsStateWithLifecycle()
@@ -288,9 +290,19 @@ fun StudioScreen(
                     hasCameraPermission = hasCameraPermission,
                     projectTitle = activeProjectTitle,
                     isListening = isListening,
+                    isVisionEnabled = isVisionEnabled,
+                    isAgentsSpeaking = isAgentsSpeaking,
+                    isAutoDiscussion = isUnlimitedDiscussion,
                     micLevel = micLevel,
                     isHearingVoice = isHearingVoice,
                     trendCount = trends.size,
+                    onToggleVision = {
+                        if (!isVisionEnabled && !hasCameraPermission) {
+                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                        }
+                        viewModel.toggleVision()
+                    },
+                    onToggleAutoDiscussion = { viewModel.toggleUnlimitedDiscussion() },
                     onOpenTrends = { showTrends = true },
                     onRegisterFrameCapture = { capturer ->
                         viewModel.registerCameraFrameCapturer(capturer)

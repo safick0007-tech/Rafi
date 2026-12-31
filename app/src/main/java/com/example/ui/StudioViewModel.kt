@@ -93,6 +93,14 @@ class StudioViewModel(
     private val _isCameraOn = MutableStateFlow(true)
     val isCameraOn: StateFlow<Boolean> = _isCameraOn.asStateFlow()
 
+    // Separate Vision toggle — DEFAULT OFF so agents listen 100% to user's words instead of commenting on camera!
+    private val _isVisionEnabled = MutableStateFlow(repository.settingsStore.isVisionEnabled())
+    val isVisionEnabled: StateFlow<Boolean> = _isVisionEnabled.asStateFlow()
+
+    // Unlimited friendly 6-agent roundtable — DEFAULT ON until creator says "থাম / চুপ / Stop" or toggles OFF
+    private val _isUnlimitedDiscussion = MutableStateFlow(repository.settingsStore.isUnlimitedDiscussionEnabled())
+    val isUnlimitedDiscussion: StateFlow<Boolean> = _isUnlimitedDiscussion.asStateFlow()
+
     private val _errorBanner = MutableStateFlow<String?>(null)
     val errorBanner: StateFlow<String?> = _errorBanner.asStateFlow()
 
@@ -160,7 +168,9 @@ class StudioViewModel(
 
     private var activeAiJob: Job? = null
     private var activeSpeechJob: Job? = null
+    private var activeRoundtableJob: Job? = null
     private var speechGeneration = 0
+    private var roundtableGeneration = 0
     private var ensuredInitialProject = false
     private var cameraFrameCapturer: (() -> Bitmap?)? = null
 
@@ -223,6 +233,7 @@ class StudioViewModel(
             ?: ProjectDoc(id = _selectedProjectId.value.orEmpty(), title = "Launch Video Project")
 
     fun selectProject(project: ProjectDoc) {
+        stopRoundtableOnly()
         _selectedProjectId.value = project.id
         _meetingMode.value = MeetingMode.fromWire(project.mode)
         _lockedAgent.value = null
@@ -268,6 +279,7 @@ class StudioViewModel(
     }
 
     fun toggleLockAgent(role: AgentRole) {
+        stopRoundtableOnly()
         val next = if (_lockedAgent.value == role) null else role
         _lockedAgent.value = next
         _captionAgent.value = role
@@ -308,6 +320,34 @@ class StudioViewModel(
         _isCameraOn.value = !_isCameraOn.value
     }
 
+    fun toggleVision() {
+        val next = !_isVisionEnabled.value
+        _isVisionEnabled.value = next
+        repository.settingsStore.setVisionEnabled(next)
+        if (next && !_isCameraOn.value) {
+            _isCameraOn.value = true
+        }
+        _statusToast.value = if (next) {
+            "Vision ON — জিজ্ঞেস করলে ক্যামেরাও দেখবে"
+        } else {
+            "Vision OFF — শুধু আপনার কথা শুনে উত্তর দেবে"
+        }
+    }
+
+    fun toggleUnlimitedDiscussion() {
+        val next = !_isUnlimitedDiscussion.value
+        _isUnlimitedDiscussion.value = next
+        repository.settingsStore.setUnlimitedDiscussionEnabled(next)
+        if (!next) {
+            stopRoundtableOnly()
+        }
+        _statusToast.value = if (next) {
+            "∞ Auto Chat ON — ৬ এজেন্ট আনলিমিটেড আলোচনা করবে"
+        } else {
+            "1 Round mode — প্রতিবার শুধু ১ রাউন্ড উত্তর দেবে"
+        }
+    }
+
     fun clearError() {
         _errorBanner.value = null
     }
@@ -333,19 +373,23 @@ class StudioViewModel(
     }
 
     fun executeVoiceStopCommand() {
+        roundtableGeneration++
         speechGeneration++
+        activeRoundtableJob?.cancel()
         activeAiJob?.cancel()
         activeSpeechJob?.cancel()
         voiceQueue.stop()
         _isThinking.value = false
         _isAgentsSpeaking.value = false
         _activeSpeakingAgent.value = null
-        _captionText.value = "Silenced. Waiting for your next command…"
-        _statusToast.value = "Silenced — listening for next command"
+        _captionText.value = "থেমে গেছি! আপনার পরের কথার জন্য অপেক্ষা করছি…"
+        _statusToast.value = "থেমে গেছে — নতুন কথা বলুন"
     }
 
     fun interruptOrEndCall() {
+        roundtableGeneration++
         speechGeneration++
+        activeRoundtableJob?.cancel()
         activeAiJob?.cancel()
         activeSpeechJob?.cancel()
         voiceQueue.stop()
@@ -354,7 +398,7 @@ class StudioViewModel(
         _isHandsFreeMode.value = false
         _isAgentsSpeaking.value = false
         _activeSpeakingAgent.value = null
-        _captionText.value = "Session paused. Tap Mic or ask a new question anytime."
+        _captionText.value = "সেশন থামানো হয়েছে। Mic ট্যাপ করুন বা কিছু লিখুন।"
     }
 
     fun sendUserMessage(rawText: String) {
@@ -378,7 +422,8 @@ class StudioViewModel(
         _networkLabel.value = profile.label
         val isBn = MultiAgentOrchestrator.containsBengali(text)
         val project = activeProject()
-        val liveFrame = if (_isCameraOn.value && settings.value.apiKeys.isNotEmpty()) {
+        // Only capture camera frame when the creator explicitly turned Vision ON!
+        val liveFrame = if (_isVisionEnabled.value && _isCameraOn.value && settings.value.apiKeys.isNotEmpty()) {
             try {
                 cameraFrameCapturer?.invoke()
             } catch (_: Exception) {
@@ -389,23 +434,26 @@ class StudioViewModel(
         }
         val currentMuted = _mutedAgents.value
         val usingGroq = orchestrator.hasGroqKeys()
+        val mentionedSingle = _lockedAgent.value != null || AgentRole.detectMentionedAgents(text).size == 1
 
         activeAiJob = viewModelScope.launch {
             _isThinking.value = true
             _captionText.value = when {
-                usingGroq && profile.isLowBandwidth -> "⚡ Groq Turbo • replying…"
-                usingGroq -> "⚡ Groq + Gemini • crew replying…"
-                profile.isLowBandwidth -> "2G/3G Turbo • crew is replying…"
+                usingGroq && profile.isLowBandwidth -> "⚡ Groq Turbo • উত্তর আসছে…"
+                usingGroq -> "⚡ Groq + Gemini • উত্তর আসছে…"
+                profile.isLowBandwidth -> "2G/3G Turbo • উত্তর আসছে…"
                 liveFrame != null -> "Crew is watching & thinking…"
-                else -> "Crew is thinking…"
+                else -> "৬ এজেন্ট আপনার কথা শুনছে…"
             }
-            repository.addMessage(
-                projectId = projId,
-                sender = "CREATOR (HOST)",
-                agentId = "host",
-                text = text,
-                language = if (isBn) "BN" else "EN"
-            )
+            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                repository.addMessage(
+                    projectId = projId,
+                    sender = "CREATOR (HOST)",
+                    agentId = "host",
+                    text = text,
+                    language = if (isBn) "BN" else "EN"
+                )
+            }
             try {
                 val result = orchestrator.askCrew(
                     userMessage = text,
@@ -419,7 +467,12 @@ class StudioViewModel(
                     networkProfile = profile,
                     trendingVideos = trends.value
                 )
-                handleOrchestrationResult(projId, result)
+                handleOrchestrationResult(
+                    projectId = projId,
+                    result = result,
+                    allowUnlimitedContinuation = !mentionedSingle,
+                    topicAnchor = text
+                )
             } catch (e: MissingApiKeyException) {
                 _errorBanner.value = e.message
                 _promptOpenSettings.value = true
@@ -461,7 +514,8 @@ class StudioViewModel(
         _isHearingVoice.value = false
         _errorBanner.value = null
         val project = activeProject()
-        val liveFrame = if (_isCameraOn.value && hasGemini) {
+        // Only capture camera frame when creator explicitly turned Vision ON!
+        val liveFrame = if (_isVisionEnabled.value && _isCameraOn.value && hasGemini) {
             try {
                 cameraFrameCapturer?.invoke()
             } catch (_: Exception) {
@@ -527,7 +581,14 @@ class StudioViewModel(
                             networkProfile = profile,
                             trendingVideos = trends.value
                         )
-                        handleOrchestrationResult(projId, result)
+                        val mentionedSingle = _lockedAgent.value != null ||
+                            AgentRole.detectMentionedAgents(clean).size == 1
+                        handleOrchestrationResult(
+                            projectId = projId,
+                            result = result,
+                            allowUnlimitedContinuation = !mentionedSingle,
+                            topicAnchor = clean
+                        )
                         return@launch
                     }
                 }
@@ -551,13 +612,15 @@ class StudioViewModel(
                         executeVoiceStopCommand()
                         return@launch
                     }
-                    repository.addMessage(
-                        projectId = projId,
-                        sender = "CREATOR (HOST)",
-                        agentId = "host",
-                        text = transcript,
-                        language = if (MultiAgentOrchestrator.containsBengali(transcript)) "BN" else "EN"
-                    )
+                    viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        repository.addMessage(
+                            projectId = projId,
+                            sender = "CREATOR (HOST)",
+                            agentId = "host",
+                            text = transcript,
+                            language = if (MultiAgentOrchestrator.containsBengali(transcript)) "BN" else "EN"
+                        )
+                    }
                 }
                 if (result.turns.isEmpty()) {
                     if (transcript.isEmpty()) {
@@ -566,7 +629,14 @@ class StudioViewModel(
                     }
                     return@launch
                 }
-                handleOrchestrationResult(projId, result)
+                val mentionedSingle = _lockedAgent.value != null ||
+                    (transcript.isNotEmpty() && AgentRole.detectMentionedAgents(transcript).size == 1)
+                handleOrchestrationResult(
+                    projectId = projId,
+                    result = result,
+                    allowUnlimitedContinuation = !mentionedSingle && transcript.isNotEmpty(),
+                    topicAnchor = transcript
+                )
             } catch (e: MissingApiKeyException) {
                 _isHandsFreeMode.value = false
                 _errorBanner.value = e.message
@@ -975,7 +1045,9 @@ class StudioViewModel(
 
     private suspend fun handleOrchestrationResult(
         projectId: String,
-        result: OrchestrationResult
+        result: OrchestrationResult,
+        allowUnlimitedContinuation: Boolean = false,
+        topicAnchor: String = ""
     ) {
         // Show Turn 1 caption & start Gemini voice IMMEDIATELY — zero waiting for Room DB writes!
         val firstTurn = result.turns.firstOrNull()
@@ -988,6 +1060,164 @@ class StudioViewModel(
         }
 
         // Persist memory, messages, and artifacts asynchronously in the background
+        persistRoundAsync(projectId, result)
+
+        val currentSpeechJob = viewModelScope.launch {
+            try {
+                voiceQueue.speakTurnsSequentially(
+                    turns = result.turns,
+                    voiceEnabled = settings.value.voiceEnabled,
+                    mutedAgents = _mutedAgents.value,
+                    onActiveTurn = { turn ->
+                        if (speechGeneration == myGen) {
+                            _activeSpeakingAgent.value = turn.agent
+                            _captionAgent.value = turn.agent
+                            _captionText.value = turn.text
+                        }
+                    },
+                    onAllDone = {
+                        if (speechGeneration == myGen && !allowUnlimitedContinuation) {
+                            _activeSpeakingAgent.value = null
+                            _isAgentsSpeaking.value = false
+                        }
+                    }
+                )
+            } finally {
+                if (speechGeneration == myGen && !allowUnlimitedContinuation) {
+                    _activeSpeakingAgent.value = null
+                    _isAgentsSpeaking.value = false
+                }
+            }
+        }
+        activeSpeechJob = currentSpeechJob
+
+        // Launch seamless unlimited 6-agent roundtable loop (pre-fetches Round k+1 while Round k speaks!)
+        if (allowUnlimitedContinuation &&
+            _isUnlimitedDiscussion.value &&
+            _lockedAgent.value == null &&
+            result.turns.isNotEmpty() &&
+            topicAnchor.isNotBlank()
+        ) {
+            startUnlimitedRoundtable(
+                projectId = projectId,
+                topicAnchor = topicAnchor,
+                initialResult = result,
+                initialSpeechJob = currentSpeechJob
+            )
+        }
+    }
+
+    private fun startUnlimitedRoundtable(
+        projectId: String,
+        topicAnchor: String,
+        initialResult: OrchestrationResult,
+        initialSpeechJob: Job
+    ) {
+        val myRtGen = ++roundtableGeneration
+        activeRoundtableJob?.cancel()
+        activeRoundtableJob = viewModelScope.launch {
+            var roundNumber = 2
+            var lastSpeakers = initialResult.turns.map { it.agent }
+            val rollingDialogue = initialResult.turns
+                .map { "${it.agent.personName}: ${it.text}" }
+                .toMutableList()
+            var speakingJob: Job = initialSpeechJob
+
+            try {
+                while (roundtableGeneration == myRtGen &&
+                    _isUnlimitedDiscussion.value &&
+                    _lockedAgent.value == null
+                ) {
+                    val projectSnap = activeProject()
+                    val profileSnap = networkMonitor.currentProfile()
+                    val modeSnap = _meetingMode.value
+                    val langSnap = settings.value.preferredLanguage
+                    val mutedSnap = _mutedAgents.value
+                    val trendsSnap = trends.value
+                    val dialogueSnap = rollingDialogue.toList()
+                    val speakersSnap = lastSpeakers
+
+                    // PRE-FETCH the next round silently WHILE the current round is still speaking!
+                    val nextRoundResult = try {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            orchestrator.askCrewContinuationRound(
+                                topicAnchor = topicAnchor,
+                                roundNumber = roundNumber,
+                                lastSpeakers = speakersSnap,
+                                recentDialogueLines = dialogueSnap,
+                                project = projectSnap,
+                                mode = modeSnap,
+                                language = langSnap,
+                                mutedAgents = mutedSnap,
+                                networkProfile = profileSnap,
+                                trendingVideos = trendsSnap
+                            )
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Roundtable pre-fetch stopped gracefully: ${e.message}")
+                        break
+                    }
+
+                    // Wait for current speaking round to finish cleanly before starting next round
+                    speakingJob.join()
+
+                    if (roundtableGeneration != myRtGen ||
+                        !_isUnlimitedDiscussion.value ||
+                        _lockedAgent.value != null ||
+                        nextRoundResult.turns.isEmpty()
+                    ) {
+                        break
+                    }
+
+                    persistRoundAsync(projectId, nextRoundResult)
+                    lastSpeakers = nextRoundResult.turns.map { it.agent }
+                    nextRoundResult.turns.forEach { t ->
+                        rollingDialogue.add("${t.agent.personName}: ${t.text}")
+                    }
+                    while (rollingDialogue.size > 10) {
+                        rollingDialogue.removeAt(0)
+                    }
+                    roundNumber++
+
+                    val nextSpeechGen = ++speechGeneration
+                    val firstNext = nextRoundResult.turns.first()
+                    _activeSpeakingAgent.value = firstNext.agent
+                    _captionAgent.value = firstNext.agent
+                    _captionText.value = firstNext.text
+                    _isAgentsSpeaking.value = true
+
+                    speakingJob = viewModelScope.launch {
+                        voiceQueue.speakTurnsSequentially(
+                            turns = nextRoundResult.turns,
+                            voiceEnabled = settings.value.voiceEnabled,
+                            mutedAgents = _mutedAgents.value,
+                            onActiveTurn = { turn ->
+                                if (speechGeneration == nextSpeechGen) {
+                                    _activeSpeakingAgent.value = turn.agent
+                                    _captionAgent.value = turn.agent
+                                    _captionText.value = turn.text
+                                }
+                            },
+                            onAllDone = { /* Next round takes over or finally clears */ }
+                        )
+                    }
+                    activeSpeechJob = speakingJob
+                }
+            } finally {
+                if (roundtableGeneration == myRtGen) {
+                    speakingJob.join()
+                    if (roundtableGeneration == myRtGen) {
+                        _activeSpeakingAgent.value = null
+                        _isAgentsSpeaking.value = false
+                    }
+                }
+            }
+        }
+    }
+
+    private fun persistRoundAsync(projectId: String, result: OrchestrationResult) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             if (result.updatedMemorySummary.isNotBlank()) {
                 repository.updateProject(
@@ -1022,38 +1252,18 @@ class StudioViewModel(
                 _statusToast.value = "Saved to Files → $labels"
             }
         }
+    }
 
-        activeSpeechJob = viewModelScope.launch {
-            try {
-                voiceQueue.speakTurnsSequentially(
-                    turns = result.turns,
-                    voiceEnabled = settings.value.voiceEnabled,
-                    mutedAgents = _mutedAgents.value,
-                    onActiveTurn = { turn ->
-                        if (speechGeneration == myGen) {
-                            _activeSpeakingAgent.value = turn.agent
-                            _captionAgent.value = turn.agent
-                            _captionText.value = turn.text
-                        }
-                    },
-                    onAllDone = {
-                        if (speechGeneration == myGen) {
-                            _activeSpeakingAgent.value = null
-                            _isAgentsSpeaking.value = false
-                        }
-                    }
-                )
-            } finally {
-                if (speechGeneration == myGen) {
-                    _activeSpeakingAgent.value = null
-                    _isAgentsSpeaking.value = false
-                }
-            }
-        }
+    private fun stopRoundtableOnly() {
+        roundtableGeneration++
+        activeRoundtableJob?.cancel()
+        activeRoundtableJob = null
     }
 
     fun interruptSpeechOnly() {
+        roundtableGeneration++
         speechGeneration++
+        activeRoundtableJob?.cancel()
         activeSpeechJob?.cancel()
         voiceQueue.stop()
         _isAgentsSpeaking.value = false
@@ -1062,6 +1272,8 @@ class StudioViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        roundtableGeneration++
+        activeRoundtableJob?.cancel()
         activeAiJob?.cancel()
         activeSpeechJob?.cancel()
         beepSilencer.forceRestore()
