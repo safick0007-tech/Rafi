@@ -11,10 +11,13 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.ai.GeminiRouter
 import com.example.ai.MicBeepSilencer
 import com.example.ai.MultiAgentOrchestrator
+import com.example.ai.NetworkSpeedMonitor
+import com.example.ai.TrendRadarService
 import com.example.ai.VoiceQueueManager
 import com.example.data.CreatorCrewDatabase
 import com.example.data.LocalSettingsStore
 import com.example.data.LocalStudioRepository
+import com.example.data.TrendCacheStore
 import com.example.ui.StudioScreen
 import com.example.ui.StudioViewModel
 import com.example.ui.theme.CreatorCrewTheme
@@ -36,12 +39,18 @@ class MainActivity : ComponentActivity() {
                             val repository = LocalStudioRepository(db.studioDao(), settingsStore)
                             val geminiRouter = GeminiRouter(settingsStore)
                             val beepSilencer = MicBeepSilencer(app)
+                            val networkMonitor = NetworkSpeedMonitor(app)
+                            val trendStore = TrendCacheStore(app)
+                            val trendService = TrendRadarService(geminiRouter)
                             val voiceQueue = VoiceQueueManager(app, geminiRouter, beepSilencer)
                             StudioViewModel(
                                 repository = repository,
                                 orchestrator = MultiAgentOrchestrator(geminiRouter),
                                 voiceQueue = voiceQueue,
-                                beepSilencer = beepSilencer
+                                beepSilencer = beepSilencer,
+                                networkMonitor = networkMonitor,
+                                trendStore = trendStore,
+                                trendService = trendService
                             )
                         }
                     }

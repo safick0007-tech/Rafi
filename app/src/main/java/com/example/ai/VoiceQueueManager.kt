@@ -201,7 +201,8 @@ class VoiceQueueManager(
                 payloadJson = payload,
                 overrideModels = orderedTtsModels(),
                 updateActiveModel = false,
-                quietStatus = true
+                quietStatus = true,
+                useFastClient = true
             )
             lastWorkingTtsModel = result.usedModel
             extractPcmAudio(result.rawBody)

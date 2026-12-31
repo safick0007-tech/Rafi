@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -38,13 +39,26 @@ data class GeminiRouteResult(
 class GeminiRouter(
     private val settingsStore: LocalSettingsStore
 ) {
+    private val sharedPool = ConnectionPool(4, 2, TimeUnit.MINUTES)
+
     private val client = OkHttpClient.Builder()
-        .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
+        .connectionPool(sharedPool)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(55, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    private val fastClient = OkHttpClient.Builder()
+        .connectionPool(sharedPool)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(28, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     private val verifyClient = OkHttpClient.Builder()
+        .connectionPool(sharedPool)
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(12, TimeUnit.SECONDS)
@@ -64,9 +78,13 @@ class GeminiRouter(
     private val _routerStatus = MutableStateFlow<String?>(null)
     val routerStatus: StateFlow<String?> = _routerStatus.asStateFlow()
 
-    fun buildModelChain(primaryModel: String): List<String> {
+    fun buildModelChain(primaryModel: String, preferFastModelOrder: Boolean = false): List<String> {
         val cleanPrimary = primaryModel.trim().ifBlank { StudioSettings.DEFAULT_MODEL }
-        return (listOf(cleanPrimary) + StudioSettings.FALLBACK_MODEL_PRIORITY).distinct()
+        val base = (listOf(cleanPrimary) + StudioSettings.FALLBACK_MODEL_PRIORITY).distinct()
+        if (!preferFastModelOrder) return base
+        // On slow 2G/3G networks, prioritize low-latency lite models first for instant replies
+        val fastFirst = listOf("gemini-3.8-flash-lite", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite")
+        return (fastFirst.filter { it in base } + base).distinct()
     }
 
     fun clearRouterStatus() {
@@ -101,13 +119,17 @@ class GeminiRouter(
         payloadJson: String,
         overrideModels: List<String>? = null,
         updateActiveModel: Boolean = true,
-        quietStatus: Boolean = false
+        quietStatus: Boolean = false,
+        preferFastModelOrder: Boolean = false,
+        useFastClient: Boolean = false
     ): GeminiRouteResult = withContext(Dispatchers.IO) {
         val keys = settingsStore.getApiKeys()
         if (keys.isEmpty()) throw MissingApiKeyException()
 
+        val activeHttpClient = if (useFastClient) fastClient else client
         val primaryModel = settingsStore.settings.value.selectedModel
-        val modelChain = overrideModels?.takeIf { it.isNotEmpty() } ?: buildModelChain(primaryModel)
+        val modelChain = overrideModels?.takeIf { it.isNotEmpty() }
+            ?: buildModelChain(primaryModel, preferFastModelOrder = preferFastModelOrder)
         val startKeyIdx = settingsStore.getActiveKeyIndex().coerceIn(0, keys.lastIndex)
         val now = System.currentTimeMillis()
         var lastError = "Unable to reach Gemini API."
@@ -146,7 +168,7 @@ class GeminiRouter(
                     .build()
 
                 try {
-                    client.newCall(request).execute().use { response ->
+                    activeHttpClient.newCall(request).execute().use { response ->
                         val rawBody = response.body?.string().orEmpty()
                         if (response.isSuccessful) {
                             keyModelCooldowns.remove(cooldownKey(apiKey, model))

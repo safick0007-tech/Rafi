@@ -9,8 +9,11 @@ import androidx.lifecycle.viewModelScope
 import com.example.ai.MicBeepSilencer
 import com.example.ai.MissingApiKeyException
 import com.example.ai.MultiAgentOrchestrator
+import com.example.ai.NetworkProfile
+import com.example.ai.NetworkSpeedMonitor
 import com.example.ai.OrchestrationResult
 import com.example.ai.StopCommandDetector
+import com.example.ai.TrendRadarService
 import com.example.ai.VoiceQueueManager
 import com.example.data.AgentRole
 import com.example.data.ArtifactCategory
@@ -23,6 +26,9 @@ import com.example.data.ProjectDoc
 import com.example.data.StudioSettings
 import com.example.data.TargetLanguage
 import com.example.data.ThumbnailGenState
+import com.example.data.TrendCacheStore
+import com.example.data.TrendRadarState
+import com.example.data.TrendingVideoItem
 import com.example.data.VerificationReport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -43,7 +49,10 @@ class StudioViewModel(
     private val repository: LocalStudioRepository,
     private val orchestrator: MultiAgentOrchestrator,
     private val voiceQueue: VoiceQueueManager,
-    val beepSilencer: MicBeepSilencer
+    val beepSilencer: MicBeepSilencer,
+    private val networkMonitor: NetworkSpeedMonitor,
+    private val trendStore: TrendCacheStore,
+    private val trendService: TrendRadarService
 ) : ViewModel() {
 
     private val _selectedProjectId = MutableStateFlow<String?>(null)
@@ -100,6 +109,19 @@ class StudioViewModel(
     val activeModel: StateFlow<String> = orchestrator.activeModel
     val routerStatus: StateFlow<String?> = orchestrator.routerStatus
     val settings: StateFlow<StudioSettings> = repository.settingsFlow
+
+    private val _networkLabel = MutableStateFlow(networkMonitor.currentProfile().label)
+    val networkLabel: StateFlow<String> = _networkLabel.asStateFlow()
+
+    val trends: StateFlow<List<TrendingVideoItem>> = trendStore.trends
+    val trendsLastUpdatedMs: StateFlow<Long> = trendStore.lastUpdatedMs
+    val trendsNiche: StateFlow<String> = trendStore.lastNiche
+    val trendsIsGrounded: StateFlow<Boolean> = trendStore.isGrounded
+
+    private val _trendRadarState = MutableStateFlow<TrendRadarState>(TrendRadarState.Idle)
+    val trendRadarState: StateFlow<TrendRadarState> = _trendRadarState.asStateFlow()
+
+    fun currentNetworkProfile(): NetworkProfile = networkMonitor.currentProfile()
 
     private val _isVerifyingKeys = MutableStateFlow(false)
     val isVerifyingKeys: StateFlow<Boolean> = _isVerifyingKeys.asStateFlow()
@@ -323,6 +345,8 @@ class StudioViewModel(
 
         interruptSpeechOnly()
         _errorBanner.value = null
+        val profile = networkMonitor.currentProfile()
+        _networkLabel.value = profile.label
         val isBn = MultiAgentOrchestrator.containsBengali(text)
         val project = activeProject()
         val liveFrame = if (_isCameraOn.value) {
@@ -338,10 +362,10 @@ class StudioViewModel(
 
         activeAiJob = viewModelScope.launch {
             _isThinking.value = true
-            _captionText.value = if (liveFrame != null) {
-                "Crew is watching & thinking…"
-            } else {
-                "Crew is thinking…"
+            _captionText.value = when {
+                profile.isLowBandwidth -> "2G/3G Turbo • crew is replying…"
+                liveFrame != null -> "Crew is watching & thinking…"
+                else -> "Crew is thinking…"
             }
             repository.addMessage(
                 projectId = projId,
@@ -359,7 +383,9 @@ class StudioViewModel(
                     language = settings.value.preferredLanguage,
                     lockedAgent = _lockedAgent.value,
                     mutedAgents = currentMuted,
-                    liveCameraFrame = liveFrame
+                    liveCameraFrame = liveFrame,
+                    networkProfile = profile,
+                    trendingVideos = trends.value
                 )
                 handleOrchestrationResult(projId, result)
             } catch (e: MissingApiKeyException) {
@@ -371,6 +397,97 @@ class StudioViewModel(
                 Log.e(TAG, "Crew orchestration failed", e)
                 _errorBanner.value = e.localizedMessage ?: "Gemini API request failed."
                 _captionText.value = e.localizedMessage ?: "Check your Gemini API key in Settings."
+            } finally {
+                _isThinking.value = false
+            }
+        }
+    }
+
+    /**
+     * Handles a zero-beep AudioRecord VAD utterance in ONE roundtrip (audio -> Gemini -> replies).
+     * Automatically adapts payload size and model selection for slow 2G/3G networks.
+     */
+    fun sendUserAudio(wavBytes: ByteArray, sampleRateHz: Int) {
+        if (wavBytes.isEmpty()) return
+        val projId = _selectedProjectId.value ?: return
+
+        if (settings.value.apiKeys.isEmpty()) {
+            _isHandsFreeMode.value = false
+            _errorBanner.value = "Add at least one free Gemini API key in Settings."
+            _promptOpenSettings.value = true
+            return
+        }
+
+        val profile = networkMonitor.currentProfile()
+        _networkLabel.value = profile.label
+
+        interruptSpeechOnly()
+        _errorBanner.value = null
+        val project = activeProject()
+        val liveFrame = if (_isCameraOn.value) {
+            try {
+                cameraFrameCapturer?.invoke()
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        }
+        val currentMuted = _mutedAgents.value
+        val previousCaption = _captionText.value
+
+        activeAiJob = viewModelScope.launch {
+            _isThinking.value = true
+            _captionText.value = when {
+                profile.isLowBandwidth -> "2G/3G Turbo • listening & replying…"
+                liveFrame != null -> "Crew is watching & replying…"
+                else -> "Crew is replying…"
+            }
+            try {
+                val result = orchestrator.askCrewFromAudio(
+                    audioWavBytes = wavBytes,
+                    project = project,
+                    history = messages.value,
+                    mode = _meetingMode.value,
+                    language = settings.value.preferredLanguage,
+                    lockedAgent = _lockedAgent.value,
+                    mutedAgents = currentMuted,
+                    liveCameraFrame = liveFrame,
+                    networkProfile = profile,
+                    trendingVideos = trends.value
+                )
+                val transcript = result.userTranscript?.trim().orEmpty()
+                if (transcript.isNotEmpty()) {
+                    if (StopCommandDetector.isStopCommand(transcript)) {
+                        executeVoiceStopCommand()
+                        return@launch
+                    }
+                    repository.addMessage(
+                        projectId = projId,
+                        sender = "CREATOR (HOST)",
+                        agentId = "host",
+                        text = transcript,
+                        language = if (MultiAgentOrchestrator.containsBengali(transcript)) "BN" else "EN"
+                    )
+                }
+                if (result.turns.isEmpty()) {
+                    // Noise-only or silence clip — keep UI calm and ready for the next sentence
+                    if (transcript.isEmpty()) {
+                        _captionText.value = previousCaption
+                    }
+                    return@launch
+                }
+                handleOrchestrationResult(projId, result)
+            } catch (e: MissingApiKeyException) {
+                _isHandsFreeMode.value = false
+                _errorBanner.value = e.message
+                _promptOpenSettings.value = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Audio crew orchestration failed (rate=${sampleRateHz}Hz)", e)
+                _errorBanner.value = e.localizedMessage ?: "Gemini voice request failed."
+                _captionText.value = e.localizedMessage ?: "Slow connection — please speak again."
             } finally {
                 _isThinking.value = false
             }
@@ -493,6 +610,127 @@ class StudioViewModel(
         }
     }
 
+    fun refreshLiveTrends(niche: String) {
+        if (settings.value.apiKeys.isEmpty()) {
+            _trendRadarState.value = TrendRadarState.Error("Add a Gemini API key in Settings first.")
+            _promptOpenSettings.value = true
+            return
+        }
+        val profile = networkMonitor.currentProfile()
+        _networkLabel.value = profile.label
+        viewModelScope.launch {
+            _trendRadarState.value = TrendRadarState.Loading
+            try {
+                val res = trendService.fetchLiveTrends(
+                    niche = niche,
+                    language = settings.value.preferredLanguage,
+                    networkProfile = profile
+                )
+                trendStore.replaceFetchedTrends(
+                    fetched = res.items,
+                    niche = niche,
+                    grounded = res.isLiveGrounded
+                )
+                _trendRadarState.value = TrendRadarState.Idle
+                _statusToast.value = res.note ?: "Trends synced to Riya"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Trend radar fetch failed", e)
+                _trendRadarState.value = TrendRadarState.Error(
+                    e.localizedMessage ?: "Couldn't fetch live trends right now."
+                )
+            }
+        }
+    }
+
+    fun addCustomTrend(input: String) {
+        val clean = input.trim()
+        if (clean.isEmpty()) return
+        if (settings.value.apiKeys.isEmpty()) {
+            _trendRadarState.value = TrendRadarState.Error("Add a Gemini API key in Settings first.")
+            _promptOpenSettings.value = true
+            return
+        }
+        viewModelScope.launch {
+            _trendRadarState.value = TrendRadarState.Loading
+            try {
+                val analyzed = trendService.analyzeCustomTrend(
+                    input = clean,
+                    language = settings.value.preferredLanguage
+                )
+                trendStore.addOrUpdateCustomTrend(analyzed)
+                _trendRadarState.value = TrendRadarState.Idle
+                _statusToast.value = "Added to Riya's Trend Memory!"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Custom trend analysis failed", e)
+                _trendRadarState.value = TrendRadarState.Error(
+                    e.localizedMessage ?: "Couldn't analyze that link or topic."
+                )
+            }
+        }
+    }
+
+    fun removeTrend(id: String) {
+        trendStore.removeTrend(id)
+    }
+
+    fun clearTrendError() {
+        if (_trendRadarState.value is TrendRadarState.Error) {
+            _trendRadarState.value = TrendRadarState.Idle
+        }
+    }
+
+    fun saveTrendToPack(item: TrendingVideoItem) {
+        val projId = _selectedProjectId.value ?: return
+        viewModelScope.launch {
+            val content = buildString {
+                append("${item.platform.label} • ${item.format.label}")
+                if (item.viewsSignal.isNotBlank()) append(" • ${item.viewsSignal}")
+                if (item.creatorOrChannel.isNotBlank()) append("\nCreator: ${item.creatorOrChannel}")
+                if (item.whyViral.isNotBlank()) append("\n\nWhy Viral:\n${item.whyViral}")
+                if (item.hookAnalysis.isNotBlank()) append("\n\n0:03 Hook Breakdown:\n${item.hookAnalysis}")
+                if (item.remakeIdea.isNotBlank()) append("\n\nOur Remake Angle:\n${item.remakeIdea}")
+                if (item.sourceUrl.isNotBlank()) append("\n\nSource: ${item.sourceUrl}")
+            }
+            repository.saveArtifact(
+                projectId = projId,
+                category = ArtifactCategory.RESEARCH,
+                title = "Trend: ${item.title.take(40)}",
+                agentId = AgentRole.RESEARCH.id,
+                content = content
+            )
+            _statusToast.value = "Trend saved to Production Pack"
+        }
+    }
+
+    fun discussTrendWithRiya(item: TrendingVideoItem) {
+        _lockedAgent.value = AgentRole.RESEARCH
+        _captionAgent.value = AgentRole.RESEARCH
+        val prompt = if (settings.value.preferredLanguage == TargetLanguage.EN) {
+            "Riya, let's break down this trending ${item.platform.label} ${item.format.label}: \"${item.title}\" (${item.viewsSignal}). Why is it getting so many views, and give me a step-by-step original idea & 0:03 hook we can make next!"
+        } else {
+            "রিয়া, ${item.platform.label} ${item.format.label}-এর এই ট্রেন্ডিং ভিডিওটা নিয়ে ধাপে ধাপে আলোচনা করি: \"${item.title}\" (${item.viewsSignal})। এটা কেন এত ভিউ পাচ্ছে আর আমরা এটা থেকে কীভাবে ইউনিক আইডিয়া ও দারুণ ০:০৩ হুক বানাবো?"
+        }
+        sendUserMessage(prompt)
+    }
+
+    fun discussTopTrendsWithRiya() {
+        val top = trends.value.take(4)
+        if (top.isEmpty()) return
+        _lockedAgent.value = AgentRole.RESEARCH
+        _captionAgent.value = AgentRole.RESEARCH
+        val summaryList = top.joinToString("; ") { "${it.platform.label} ${it.format.label}: ${it.title}" }
+        val prompt = if (settings.value.preferredLanguage == TargetLanguage.EN) {
+            "Riya, review our synced live YouTube & Facebook trending videos ($summaryList). Pick the #1 highest-potential topic for us right now and guide me step-by-step!"
+        } else {
+            "রিয়া, ইউটিউব ও ফেসবুকের এই লেটেস্ট ট্রেন্ডিং ভিডিওগুলো দেখে বলো ($summaryList) — এখন আমাদের জন্য কোন টপিকটা সবচেয়ে বেশি ভাইরাল হবে, ধাপে ধাপে আলোচনা শুরু করো!"
+        }
+        sendUserMessage(prompt)
+    }
+
     fun verifyAndSaveSettings(
         preferredLanguage: TargetLanguage,
         voiceEnabled: Boolean,
@@ -593,6 +831,7 @@ class StudioViewModel(
             )
         }
 
+        val savedCategories = linkedSetOf<ArtifactCategory>()
         for (turn in result.turns) {
             repository.addMessage(
                 projectId = projectId,
@@ -601,16 +840,22 @@ class StudioViewModel(
                 text = turn.text,
                 language = turn.language
             )
-            if (turn.artifactCategory != null && !turn.artifactContent.isNullOrBlank()) {
+            if (!turn.artifactContent.isNullOrBlank()) {
+                val category = turn.artifactCategory ?: ArtifactCategory.PROMPTS
                 repository.saveArtifact(
                     projectId = projectId,
-                    category = turn.artifactCategory,
+                    category = category,
                     title = turn.artifactTitle ?: "${turn.agent.displayName} Output",
                     agentId = turn.agent.id,
                     content = turn.artifactContent,
                     score = turn.score
                 )
+                savedCategories.add(category)
             }
+        }
+        if (savedCategories.isNotEmpty()) {
+            val labels = savedCategories.joinToString(", ") { it.label }
+            _statusToast.value = "Saved to Files → $labels"
         }
 
         val myGen = ++speechGeneration

@@ -378,3 +378,52 @@ sealed interface ThumbnailGenState {
     data class Success(val bitmap: android.graphics.Bitmap, val prompt: String) : ThumbnailGenState
     data class Error(val message: String) : ThumbnailGenState
 }
+
+enum class TrendPlatform(val wire: String, val label: String) {
+    YOUTUBE("YOUTUBE", "YouTube"),
+    FACEBOOK("FACEBOOK", "Facebook");
+
+    companion object {
+        fun fromWire(raw: String?): TrendPlatform =
+            if (raw.equals("FACEBOOK", ignoreCase = true) || raw?.contains("fb", ignoreCase = true) == true) {
+                FACEBOOK
+            } else {
+                YOUTUBE
+            }
+    }
+}
+
+enum class TrendFormat(val wire: String, val label: String) {
+    SHORT("SHORT", "Short / Reel"),
+    LONG("LONG", "Long Video");
+
+    companion object {
+        fun fromWire(raw: String?): TrendFormat {
+            val norm = raw?.trim()?.lowercase().orEmpty()
+            return if (norm.contains("short") || norm.contains("reel")) SHORT else LONG
+        }
+    }
+}
+
+data class TrendingVideoItem(
+    val id: String,
+    val title: String,
+    val platform: TrendPlatform,
+    val format: TrendFormat,
+    val creatorOrChannel: String = "",
+    val viewsSignal: String = "",
+    val hookAnalysis: String = "",
+    val whyViral: String = "",
+    val remakeIdea: String = "",
+    val sourceUrl: String = "",
+    val isLiveGrounded: Boolean = false,
+    val isCustom: Boolean = false,
+    val fetchedAt: Long = System.currentTimeMillis()
+)
+
+sealed interface TrendRadarState {
+    data object Idle : TrendRadarState
+    data object Loading : TrendRadarState
+    data class Error(val message: String) : TrendRadarState
+}
+

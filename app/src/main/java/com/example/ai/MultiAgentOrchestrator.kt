@@ -14,6 +14,8 @@ import com.example.data.KeyStatus
 import com.example.data.MeetingMode
 import com.example.data.ProjectDoc
 import com.example.data.TargetLanguage
+import com.example.data.TrendCacheStore
+import com.example.data.TrendingVideoItem
 import com.example.data.VerificationReport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
@@ -34,7 +36,8 @@ data class OrchestrationResult(
     val updatedMemorySummary: String,
     val usedKeyIndex: Int,
     val usedModel: String,
-    val rotatedMessage: String? = null
+    val rotatedMessage: String? = null,
+    val userTranscript: String? = null
 )
 
 class MultiAgentOrchestrator(
@@ -59,11 +62,18 @@ class MultiAgentOrchestrator(
         - Language: If target language is BN, respond in natural fluent Bengali (বাংলা). If EN, respond in English. If AUTO, match the user's message language (default to natural Bengali when the user writes or speaks Bengali or Banglish).
         - Natural Live Crew Banter: In Full Team Meetings (no specific name called), make 2–4 relevant teammates have a lively, spontaneous back-and-forth discussion — directly addressing each other by first name, reacting to or building on the previous speaker's exact point, and keeping transitions snappy (e.g., "Riya, killer idea! I'll hook it in 2 seconds…", "রিয়া, দারুণ আইডিয়া! সাইফ, এবার একটা ঝাক্কাস হুক দাও।", "Saif, love that hook — Raju, cut to B-roll at 0:03!", "Soniya, let's lock 3 bold words on the thumbnail.").
         - Live Camera Vision: When a live camera frame from the host is attached, naturally notice and react to the host's expression, lighting, framing, outfit, studio vibe, or objects shown on camera whenever relevant — like a real studio crew watching the host live!
+        - Live YouTube & Facebook Trend Radar: Whenever LIVE TRENDING VIDEOS are provided in context, Riya — Research & Idea Agent knows them thoroughly! Actively reference specific viral YouTube Shorts/Long and Facebook Reels/Long titles, explain step-by-step why they get millions of views (0:03 hook, pacing, emotional trigger), and help the creator adapt them into an original viral video with Saif (Script), Tania (YouTube), Rahul (Facebook), Soniya (Thumbnail), and Raju (Editor).
         - Direct Name Addressing (STRICT): Whenever the creator calls one specific agent by name in English or Bengali (Riya/রিয়া, Saif/সাইফ, Tania/তানিয়া, Rahul/রাহুল, Soniya/সোনিয়া, Raju/রাজু), return EXACTLY 1 turn from ONLY that named agent. If multiple names are called, return turns from ONLY those named teammates.
         - Spoken Audio Clarity: Keep each turn's `text` crisp, natural, and ready to be read aloud by a human voice (NO markdown asterisks, bullets, hashes, or emojis inside `text`).
         - Quick Mode: Each speaking agent delivers 1–2 crisp, punchy spoken sentences for instant ultra-fast replies.
         - Deep Mode: Agents give detailed strategic breakdowns and collaboratively build on each other's ideas. Put detailed scripts, SEO packs, timestamped audits, or prompt lists inside artifactCategory/artifactTitle/artifactContent so the Production Pack stays rich.
         - Fun Mode: Switch to witty, playful, energetic Bengali adda / banter! Tease each other gently, crack clean relatable creator jokes, keep vibes hilarious and spontaneous — while still slipping in sharp, useful content advice. Keep sentences snappy for comedy timing.
+        - AI VIDEO PROMPT ENGINE (ALWAYS IN ANY MODE — Quick, Deep, or Fun): Whenever the creator asks to create/write a video prompt — especially Reality Cinematic, 3D Animation, 2D Animation, or 2D Motion Graphics — Raju — Editor Agent (or Soniya/Saif collaborating with him) MUST save the complete, ready-to-paste production prompt inside artifactCategory="PROMPTS" with a clear artifactTitle (e.g., "3D Animation Video Prompt • ...") and FULL artifactContent containing:
+          1) Style & Render Lock (exact style: Reality Cinematic / 3D Pixar-style / 2D Hand-Drawn / 2D Motion Graphics, aspect ratio 9:16 or 16:9, frame rate, color palette)
+          2) Character & World Consistency Lock (clothing, face, props, environment kept identical across scenes)
+          3) Scene-by-Scene Video Prompts (0:00–0:03 Hook, Scene 1, Scene 2, ... with exact camera angle/movement, lighting, subject action, mood, English visual prompt ready for Veo/Sora/Runway/Kling/Pika, plus matching Bangla VO line & SFX cue)
+          4) Negative Prompt (avoid blurry hands, flicker, distorted faces, wrong text)
+          Meanwhile keep the spoken `text` short and natural, telling the creator the full prompt is saved inside Files → AI Prompts!
         - When a specific agent is LOCKED/TARGETED by the user, return EXACTLY 1 turn from ONLY that locked agent.
         - Otherwise (when no agent is locked or specifically named) return 2–4 relevant turns in lively studio order (e.g., Riya -> Saif -> Tania/Rahul -> Soniya/Raju).
         - Keep memorySummary concise and cumulative across turns (under 300 chars).
@@ -118,6 +128,7 @@ class MultiAgentOrchestrator(
                     }
                 )
                 put("memorySummary", JSONObject().put("type", "STRING"))
+                put("userTranscript", JSONObject().put("type", "STRING"))
             }
         )
         put("required", JSONArray(listOf("turns", "memorySummary")))
@@ -131,10 +142,13 @@ class MultiAgentOrchestrator(
         lockedAgent: AgentRole?,
         mentionedAgents: List<AgentRole> = emptyList(),
         mutedAgents: Set<AgentRole> = emptySet(),
-        hasLiveVisionFrame: Boolean = false
+        hasLiveVisionFrame: Boolean = false,
+        networkProfile: NetworkProfile = NetworkProfile.FAST,
+        isAudioInput: Boolean = false,
+        trendingVideos: List<TrendingVideoItem> = emptyList()
     ): String {
-        val recentHistory = history.takeLast(10).joinToString("\n") { msg ->
-            "${msg.sender}: ${msg.text.take(280)}"
+        val recentHistory = history.takeLast(networkProfile.historyTurnsLimit).joinToString("\n") { msg ->
+            "${msg.sender}: ${msg.text.take(if (networkProfile.isLowBandwidth) 160 else 280)}"
         }.ifBlank { "No prior turns yet." }
 
         val targetRule = when {
@@ -146,6 +160,8 @@ class MultiAgentOrchestrator(
                 val list = mentionedAgents.joinToString(", ") { it.displayName }
                 "DIRECT NAME CALLOUT: The creator called these teammates by name: $list. Have them respond in order and naturally reference each other by first name."
             }
+            isAudioInput ->
+                "SMART ADDRESSING (AUDIO): Listen carefully! If the creator calls one specific agent by name (Riya/রিয়া, Saif/সাইফ, Tania/তানিয়া, Rahul/রাহুল, Soniya/সোনিয়া, Raju/রাজু), return EXACTLY 1 turn from ONLY that agent. Otherwise return 2 to 3 lively teammates building on each other's points by first name."
             else ->
                 "FULL TEAM MEETING: Choose the best 2 to 4 relevant teammates to collaborate in order, naturally addressing each other by first name."
         }
@@ -154,6 +170,12 @@ class MultiAgentOrchestrator(
             MeetingMode.QUICK -> "1-2 crisp sentences per agent"
             MeetingMode.DEEP -> "detailed strategic breakdowns + saveable artifacts"
             MeetingMode.FUN -> "witty, playful, hilarious Bengali adda/banter with real creator tips"
+        }
+
+        val speedNote = if (networkProfile.isLowBandwidth) {
+            "\nSLOW 2G/3G NETWORK MODE: Keep every turn extra concise (1 short punchy spoken sentence per agent, max 2-3 agents) so voice plays instantly with minimal data."
+        } else {
+            ""
         }
 
         val mutedNote = if (mutedAgents.isNotEmpty() && lockedAgent == null && mentionedAgents.isEmpty()) {
@@ -168,13 +190,23 @@ class MultiAgentOrchestrator(
             ""
         }
 
+        val trendContext = TrendCacheStore.buildPromptContext(
+            items = trendingVideos,
+            isLowBandwidth = networkProfile.isLowBandwidth
+        )
+        val trendBlock = if (trendContext.isNotEmpty()) {
+            "\n\nLIVE YOUTUBE & FACEBOOK TREND RADAR (Connected to Riya — Research & Idea Agent):\n$trendContext"
+        } else {
+            ""
+        }
+
         return """
             Project: ${project.title}
             Niche: ${project.niche.ifBlank { "General Creator Content" }}
             Shared Project Memory: ${project.summary.ifBlank { "Starting new session." }}
             Meeting Mode: ${mode.wireValue} ($modeHint)
             Language Preference: ${language.wireValue}
-            $targetRule$mutedNote$visionNote
+            $targetRule$speedNote$mutedNote$visionNote$trendBlock
 
             Recent Conversation History:
             $recentHistory
@@ -189,7 +221,9 @@ class MultiAgentOrchestrator(
         language: TargetLanguage,
         lockedAgent: AgentRole?,
         mutedAgents: Set<AgentRole> = emptySet(),
-        liveCameraFrame: Bitmap? = null
+        liveCameraFrame: Bitmap? = null,
+        networkProfile: NetworkProfile = NetworkProfile.FAST,
+        trendingVideos: List<TrendingVideoItem> = emptyList()
     ): OrchestrationResult {
         val mentioned = if (lockedAgent == null) {
             AgentRole.detectMentionedAgents(userMessage)
@@ -206,15 +240,18 @@ class MultiAgentOrchestrator(
             lockedAgent = lockedAgent,
             mentionedAgents = mentioned,
             mutedAgents = mutedAgents,
-            hasLiveVisionFrame = liveCameraFrame != null
+            hasLiveVisionFrame = liveCameraFrame != null,
+            networkProfile = networkProfile,
+            isAudioInput = false,
+            trendingVideos = trendingVideos
         )
         val parts = JSONArray().put(
             JSONObject().put("text", "$header\n\nCREATOR (HOST): $userMessage")
         )
         if (liveCameraFrame != null) {
             val visionPart = withContext(Dispatchers.IO) {
-                val scaled = scaleBitmapIfNeeded(liveCameraFrame, maxDim = 480)
-                bitmapPart(scaled, quality = 62)
+                val scaled = scaleBitmapIfNeeded(liveCameraFrame, maxDim = networkProfile.maxVisionDim)
+                bitmapPart(scaled, quality = networkProfile.visionJpegQuality)
             }
             parts.put(visionPart)
         }
@@ -222,7 +259,74 @@ class MultiAgentOrchestrator(
             parts = parts,
             lockedAgent = forcedSingleAgent,
             allowedAgents = allowedAgents,
-            temperature = if (mode == MeetingMode.FUN) 0.88 else 0.72
+            temperature = if (mode == MeetingMode.FUN) 0.88 else 0.72,
+            networkProfile = networkProfile,
+            isAudioInput = false,
+            expandTokenBudget = isPromptRequest(userMessage)
+        )
+    }
+
+    /**
+     * Single-roundtrip multimodal voice turn: sends the raw zero-beep AudioRecord WAV clip
+     * (8kHz on 2G/3G, 16kHz on 4G/Wi-Fi) directly to Gemini so transcription + team reply happen
+     * in ONE fast network call without Android SpeechRecognizer.
+     */
+    suspend fun askCrewFromAudio(
+        audioWavBytes: ByteArray,
+        project: ProjectDoc,
+        history: List<ChatMessageDoc>,
+        mode: MeetingMode,
+        language: TargetLanguage,
+        lockedAgent: AgentRole?,
+        mutedAgents: Set<AgentRole> = emptySet(),
+        liveCameraFrame: Bitmap? = null,
+        networkProfile: NetworkProfile = NetworkProfile.FAST,
+        trendingVideos: List<TrendingVideoItem> = emptyList()
+    ): OrchestrationResult {
+        val header = buildContextHeader(
+            project = project,
+            history = history,
+            mode = mode,
+            language = language,
+            lockedAgent = lockedAgent,
+            mentionedAgents = emptyList(),
+            mutedAgents = mutedAgents,
+            hasLiveVisionFrame = liveCameraFrame != null,
+            networkProfile = networkProfile,
+            isAudioInput = true,
+            trendingVideos = trendingVideos
+        )
+        val audioPrompt = """
+            $header
+
+            TASK: Direct Live Voice Input.
+            Listen to the attached audio clip from the creator carefully (Bengali, English, or Banglish).
+            1. Put the creator's exact spoken words inside `userTranscript`.
+            2. If the audio is ONLY silence, cough, or background noise with no clear speech, leave `userTranscript` empty and return `turns: []`.
+            3. If the creator says a stop/silence command ("চুপ", "সবাই চুপ", "থামো", "চুপ করো", "Stop", "Quiet"), put it in `userTranscript` and return `turns: []`.
+            4. Otherwise reply immediately and naturally as the CreatorCrew!
+        """.trimIndent()
+
+        val parts = JSONArray()
+            .put(JSONObject().put("text", audioPrompt))
+            .put(audioPart(audioWavBytes, "audio/wav"))
+
+        if (liveCameraFrame != null) {
+            val visionPart = withContext(Dispatchers.IO) {
+                val scaled = scaleBitmapIfNeeded(liveCameraFrame, maxDim = networkProfile.maxVisionDim)
+                bitmapPart(scaled, quality = networkProfile.visionJpegQuality)
+            }
+            parts.put(visionPart)
+        }
+
+        return routeStructuredTurn(
+            parts = parts,
+            lockedAgent = lockedAgent,
+            allowedAgents = null,
+            temperature = if (mode == MeetingMode.FUN) 0.88 else 0.72,
+            networkProfile = networkProfile,
+            isAudioInput = true,
+            expandTokenBudget = true
         )
     }
 
@@ -333,8 +437,16 @@ class MultiAgentOrchestrator(
         parts: JSONArray,
         lockedAgent: AgentRole?,
         allowedAgents: List<AgentRole>? = null,
-        temperature: Double = 0.72
+        temperature: Double = 0.72,
+        networkProfile: NetworkProfile = NetworkProfile.FAST,
+        isAudioInput: Boolean = false,
+        expandTokenBudget: Boolean = false
     ): OrchestrationResult {
+        val maxTokens = when {
+            expandTokenBudget -> 4096
+            networkProfile.isLowBandwidth -> 1024
+            else -> 4096
+        }
         val payload = JSONObject().apply {
             put(
                 "system_instruction",
@@ -353,12 +465,16 @@ class MultiAgentOrchestrator(
                     put("responseMimeType", "application/json")
                     put("responseSchema", buildResponseSchema())
                     put("temperature", temperature)
-                    put("maxOutputTokens", 4096)
+                    put("maxOutputTokens", maxTokens)
                 }
             )
         }.toString()
 
-        val routeResult = router.executeGenerateContent(payloadJson = payload)
+        val routeResult = router.executeGenerateContent(
+            payloadJson = payload,
+            preferFastModelOrder = networkProfile.preferFastModel,
+            useFastClient = true
+        )
         val jsonText = extractCandidateText(routeResult.rawBody)
         return parseOrchestrationJson(
             jsonText = jsonText,
@@ -366,7 +482,8 @@ class MultiAgentOrchestrator(
             allowedAgents = allowedAgents,
             usedKeyIndex = routeResult.usedKeyIndex,
             usedModel = routeResult.usedModel,
-            rotatedMessage = routeResult.rotatedMessage
+            rotatedMessage = routeResult.rotatedMessage,
+            isAudioInput = isAudioInput
         )
     }
 
@@ -407,7 +524,8 @@ class MultiAgentOrchestrator(
         allowedAgents: List<AgentRole>? = null,
         usedKeyIndex: Int,
         usedModel: String,
-        rotatedMessage: String?
+        rotatedMessage: String?,
+        isAudioInput: Boolean = false
     ): OrchestrationResult {
         val cleanJson = jsonText.trim()
             .removePrefix("```json")
@@ -415,12 +533,37 @@ class MultiAgentOrchestrator(
             .removeSuffix("```")
             .trim()
         val root = JSONObject(cleanJson)
-        val turnsArray = root.getJSONArray("turns")
+        val userTranscript = root.optString("userTranscript")
+            .trim()
+            .takeIf { it.isNotBlank() && it != "null" }
+
+        // Handle silent stop command or noise-only audio cleanly without throwing
+        if (isAudioInput && (userTranscript != null && StopCommandDetector.isStopCommand(userTranscript))) {
+            return OrchestrationResult(
+                turns = emptyList(),
+                updatedMemorySummary = root.optString("memorySummary").trim().take(2000),
+                usedKeyIndex = usedKeyIndex,
+                usedModel = usedModel,
+                rotatedMessage = rotatedMessage,
+                userTranscript = userTranscript
+            )
+        }
+
+        val audioMentioned = if (isAudioInput && lockedAgent == null && !userTranscript.isNullOrBlank()) {
+            AgentRole.detectMentionedAgents(userTranscript)
+        } else {
+            emptyList()
+        }
+        val effectiveLocked = lockedAgent ?: audioMentioned.singleOrNull()
+        val effectiveAllowed = allowedAgents
+            ?: if (effectiveLocked == null && audioMentioned.size > 1) audioMentioned else null
+
+        val turnsArray = root.optJSONArray("turns") ?: JSONArray()
         val turns = mutableListOf<AgentTurn>()
         for (i in 0 until turnsArray.length()) {
             val obj = turnsArray.getJSONObject(i)
-            val parsedAgent = lockedAgent ?: AgentRole.fromIdOrName(obj.optString("agent"))
-            if (allowedAgents != null && parsedAgent !in allowedAgents) {
+            val parsedAgent = effectiveLocked ?: AgentRole.fromIdOrName(obj.optString("agent"))
+            if (effectiveAllowed != null && parsedAgent !in effectiveAllowed) {
                 continue
             }
             val text = obj.optString("text").trim()
@@ -434,19 +577,25 @@ class MultiAgentOrchestrator(
             val artifactTitle = obj.optString("artifactTitle").takeIf { it.isNotBlank() && it != "null" }
             val artifactContent = obj.optString("artifactContent").takeIf { it.isNotBlank() && it != "null" }
             val scoreVal = if (obj.has("score") && !obj.isNull("score")) obj.optInt("score") else null
+            // Never drop a generated deliverable if the model omitted artifactCategory
+            val resolvedCategory = when {
+                categoryRaw != null -> ArtifactCategory.fromWire(categoryRaw)
+                !artifactContent.isNullOrBlank() -> ArtifactCategory.PROMPTS
+                else -> null
+            }
 
             turns.add(
                 AgentTurn(
                     agent = parsedAgent,
                     text = text,
                     language = lang,
-                    artifactCategory = categoryRaw?.let { ArtifactCategory.fromWire(it) },
+                    artifactCategory = resolvedCategory,
                     artifactTitle = artifactTitle,
                     artifactContent = artifactContent,
                     score = scoreVal
                 )
             )
-            if (lockedAgent != null) break
+            if (effectiveLocked != null) break
         }
         // Fallback safety if allowedAgents filter dropped every turn
         if (turns.isEmpty() && turnsArray.length() > 0) {
@@ -455,14 +604,15 @@ class MultiAgentOrchestrator(
             if (text.isNotEmpty()) {
                 turns.add(
                     AgentTurn(
-                        agent = lockedAgent ?: allowedAgents?.firstOrNull() ?: AgentRole.fromIdOrName(firstObj.optString("agent")),
+                        agent = effectiveLocked ?: effectiveAllowed?.firstOrNull()
+                            ?: AgentRole.fromIdOrName(firstObj.optString("agent")),
                         text = text,
                         language = if (containsBengali(text)) "BN" else "EN"
                     )
                 )
             }
         }
-        if (turns.isEmpty()) {
+        if (turns.isEmpty() && !isAudioInput) {
             throw IllegalStateException("No valid agent responses were returned.")
         }
         val memory = root.optString("memorySummary").trim().take(2000)
@@ -471,7 +621,19 @@ class MultiAgentOrchestrator(
             updatedMemorySummary = memory,
             usedKeyIndex = usedKeyIndex,
             usedModel = usedModel,
-            rotatedMessage = rotatedMessage
+            rotatedMessage = rotatedMessage,
+            userTranscript = userTranscript
+        )
+    }
+
+    private fun audioPart(audioBytes: ByteArray, mimeType: String): JSONObject {
+        val b64 = Base64.encodeToString(audioBytes, Base64.NO_WRAP)
+        return JSONObject().put(
+            "inline_data",
+            JSONObject().apply {
+                put("mime_type", mimeType)
+                put("data", b64)
+            }
         )
     }
 
@@ -549,5 +711,15 @@ class MultiAgentOrchestrator(
     companion object {
         fun containsBengali(text: String): Boolean =
             text.any { it in '\u0980'..'\u09FF' }
+
+        fun isPromptRequest(text: String): Boolean {
+            val lower = text.lowercase()
+            return listOf(
+                "prompt", "cinematic", "3d", "2d", "animation", "animated", "motion",
+                "storyboard", "scene", "script", "seo", "veo", "sora", "runway", "kling",
+                "প্রম্পট", "প্রমোট", "সিনেমাটিক", "অ্যানিমেশন", "এনিমেশন", "মোশন",
+                "থ্রিডি", "টুডি", "ভিডিও তৈরি", "ভিডিও বানা", "স্ক্রিপ্ট"
+            ).any { lower.contains(it) }
+        }
     }
 }

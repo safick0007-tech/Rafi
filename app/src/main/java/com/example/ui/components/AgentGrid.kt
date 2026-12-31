@@ -69,6 +69,7 @@ fun AgentGrid(
     activeSpeakingAgent: AgentRole?,
     lockedAgent: AgentRole?,
     mutedAgents: Set<AgentRole>,
+    syncedTrendCount: Int = 0,
     onAgentClick: (AgentRole) -> Unit,
     onToggleMuteAgent: (AgentRole) -> Unit,
     modifier: Modifier = Modifier
@@ -90,6 +91,7 @@ fun AgentGrid(
                         isActive = activeSpeakingAgent == role,
                         isLocked = lockedAgent == role,
                         isMuted = role in mutedAgents,
+                        syncedTrendCount = if (role == AgentRole.RESEARCH) syncedTrendCount else 0,
                         onClick = { onAgentClick(role) },
                         onToggleMute = { onToggleMuteAgent(role) },
                         modifier = Modifier
@@ -108,6 +110,7 @@ private fun AgentCard(
     isActive: Boolean,
     isLocked: Boolean,
     isMuted: Boolean,
+    syncedTrendCount: Int = 0,
     onClick: () -> Unit,
     onToggleMute: () -> Unit,
     modifier: Modifier = Modifier
@@ -237,6 +240,23 @@ private fun AgentCard(
                         color = Color(0xFF0B0D15)
                     )
                 }
+            }
+        } else if (role == AgentRole.RESEARCH && syncedTrendCount > 0) {
+            Surface(
+                shape = CircleShape,
+                color = Color(0xCC064E3B),
+                border = BorderStroke(0.8.dp, Color(0xAA34D399)),
+                modifier = Modifier.align(Alignment.TopStart)
+            ) {
+                Text(
+                    text = "🔥 $syncedTrendCount",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 7.5.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = Color(0xFF6EE7B7),
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                )
             }
         }
 

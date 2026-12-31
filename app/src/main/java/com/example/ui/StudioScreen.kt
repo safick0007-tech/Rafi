@@ -1,14 +1,9 @@
 package com.example.ui
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -43,8 +38,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.ai.StopCommandDetector
-import com.example.data.TargetLanguage
+import com.example.ai.SilentVadAudioEngine
 import com.example.ui.components.AgentGrid
 import com.example.ui.components.BottomControlBar
 import com.example.ui.components.CameraHostCard
@@ -55,6 +49,7 @@ import com.example.ui.components.ProductionPackSheet
 import com.example.ui.components.ProjectsSheet
 import com.example.ui.components.StudioSettingsSheet
 import com.example.ui.components.TopStudioBar
+import com.example.ui.components.TrendRadarSheet
 import com.example.ui.components.UploadAuditSheet
 import com.example.ui.components.createEmojiBurst
 import com.example.ui.theme.EndCallRed
@@ -63,23 +58,6 @@ import com.example.ui.theme.StudioDeep
 import com.example.ui.theme.StudioVoid
 import com.example.ui.theme.TextPrimary
 import kotlinx.coroutines.delay
-
-private const val AUTO_SUBMIT_SILENCE_MS = 920L
-private const val BARGE_IN_RESTART_DELAY_MS = 320L
-private const val NORMAL_RESTART_DELAY_MS = 250L
-private const val BARGE_IN_BACKOFF_MS = 5000L
-
-private class VoiceSessionState {
-    var lastPartial: String = ""
-    var hasSubmitted: Boolean = false
-    var didRetryBusy: Boolean = false
-    var isBargeIn: Boolean = false
-    var recognizerRunning: Boolean = false
-    var consecutiveBargeInErrors: Int = 0
-    var bargeInBackoffUntilMs: Long = 0L
-    var autoSubmitRunnable: Runnable? = null
-    var restartRunnable: Runnable? = null
-}
 
 @Composable
 fun StudioScreen(
@@ -111,12 +89,18 @@ fun StudioScreen(
     val statusToast by viewModel.statusToast.collectAsStateWithLifecycle()
     val promptOpenSettings by viewModel.promptOpenSettings.collectAsStateWithLifecycle()
     val thumbnailGenState by viewModel.thumbnailGenState.collectAsStateWithLifecycle()
+    val trends by viewModel.trends.collectAsStateWithLifecycle()
+    val trendsLastUpdatedMs by viewModel.trendsLastUpdatedMs.collectAsStateWithLifecycle()
+    val trendsNiche by viewModel.trendsNiche.collectAsStateWithLifecycle()
+    val trendsIsGrounded by viewModel.trendsIsGrounded.collectAsStateWithLifecycle()
+    val trendRadarState by viewModel.trendRadarState.collectAsStateWithLifecycle()
 
     var draftMessage by remember { mutableStateOf("") }
     var showProjects by remember { mutableStateOf(false) }
     var showUpload by remember { mutableStateOf(false) }
     var showFiles by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var showTrends by remember { mutableStateOf(false) }
     var floatingEmojis by remember { mutableStateOf<List<FloatingEmojiBurst>>(emptyList()) }
     var emojiSeed by remember { mutableStateOf(0L) }
 
@@ -149,149 +133,47 @@ fun StudioScreen(
         }
     }
 
-    val voiceHandler = remember { Handler(Looper.getMainLooper()) }
-    val session = remember { VoiceSessionState() }
-
-    val latestSettings by rememberUpdatedState(settings)
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val latestIsHandsFree by rememberUpdatedState(isHandsFreeMode)
-    val latestIsAgentsSpeaking by rememberUpdatedState(isAgentsSpeaking)
-    val latestIsThinking by rememberUpdatedState(isThinking)
     val latestHasAudioPermission by rememberUpdatedState(hasAudioPermission)
 
-    val speechRecognizer = remember(context) {
-        if (SpeechRecognizer.isRecognitionAvailable(context)) {
-            SpeechRecognizer.createSpeechRecognizer(context)
-        } else {
-            null
-        }
-    }
-
-    fun cancelVoiceTimers() {
-        session.autoSubmitRunnable?.let { voiceHandler.removeCallbacks(it) }
-        session.autoSubmitRunnable = null
-        session.restartRunnable?.let { voiceHandler.removeCallbacks(it) }
-        session.restartRunnable = null
-    }
-
-    fun stopRecognizerSilently(muteStopBeepMs: Long = 320L) {
-        cancelVoiceTimers()
-        session.recognizerRunning = false
-        viewModel.setListening(false)
-        val recognizer = speechRecognizer ?: return
-        try {
-            viewModel.beepSilencer.muteBrieflyForMicEvent(muteStopBeepMs)
-            recognizer.cancel()
-        } catch (_: Exception) {
-            // Safe cancel
-        }
-    }
-
-    fun submitVoiceTranscript(text: String) {
-        val clean = text.trim()
-        if (clean.isEmpty() || session.hasSubmitted) return
-        cancelVoiceTimers()
-        session.hasSubmitted = true
-        session.lastPartial = ""
-        draftMessage = ""
-        viewModel.beepSilencer.scheduleRestoreAfter(220L)
-        if (StopCommandDetector.isStopCommand(clean)) {
-            viewModel.executeVoiceStopCommand()
-            return
-        }
-        viewModel.sendUserMessage(clean)
-    }
-
-    fun startVoiceCapture(bargeInOnly: Boolean) {
-        val recognizer = speechRecognizer ?: run {
-            if (!bargeInOnly) {
-                if (draftMessage.isNotBlank()) {
-                    viewModel.sendUserMessage(draftMessage)
-                    draftMessage = ""
-                } else {
-                    viewModel.showToast("Speech recognition unavailable on this device")
+    val vadEngine = remember {
+        SilentVadAudioEngine(
+            onSpeechStarted = {
+                mainHandler.post {
+                    if (latestIsHandsFree) {
+                        viewModel.setListening(true)
+                    }
+                }
+            },
+            onBargeInDetected = {
+                mainHandler.post {
+                    if (latestIsHandsFree) {
+                        // Cut agent TTS immediately while keeping AudioRecord warm (zero beep!)
+                        viewModel.interruptSpeechOnly()
+                        viewModel.setListening(true)
+                    }
+                }
+            },
+            onUtteranceReady = { wavBytes, sampleRateHz ->
+                mainHandler.post {
+                    if (latestIsHandsFree && latestHasAudioPermission) {
+                        viewModel.sendUserAudio(wavBytes, sampleRateHz)
+                    }
+                }
+            },
+            onListeningStateChanged = { running ->
+                mainHandler.post {
+                    viewModel.setListening(running)
+                }
+            },
+            onError = { message ->
+                mainHandler.post {
+                    viewModel.setHandsFreeMode(false)
+                    viewModel.showToast(message)
                 }
             }
-            return
-        }
-
-        if (!bargeInOnly) {
-            // Stop any speaking agent immediately when user explicitly initiates normal listening
-            viewModel.interruptSpeechOnly()
-        } else if (System.currentTimeMillis() < session.bargeInBackoffUntilMs) {
-            return
-        }
-
-        cancelVoiceTimers()
-        session.hasSubmitted = false
-        session.lastPartial = ""
-        session.isBargeIn = bargeInOnly
-
-        val langTag = when (latestSettings.preferredLanguage) {
-            TargetLanguage.BN -> "bn-BD"
-            TargetLanguage.EN -> "en-US"
-            TargetLanguage.AUTO -> "bn-BD"
-        }
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 350L)
-        }
-        try {
-            // Mute ONLY STREAM_SYSTEM and STREAM_NOTIFICATION (never STREAM_MUSIC)
-            viewModel.beepSilencer.muteBrieflyForMicEvent(650L)
-            recognizer.cancel()
-            session.recognizerRunning = true
-            recognizer.startListening(intent)
-        } catch (_: Exception) {
-            session.recognizerRunning = false
-            viewModel.setListening(false)
-            viewModel.beepSilencer.scheduleRestoreAfter(150L)
-            if (bargeInOnly) {
-                session.consecutiveBargeInErrors++
-                if (session.consecutiveBargeInErrors >= 2) {
-                    session.bargeInBackoffUntilMs = System.currentTimeMillis() + BARGE_IN_BACKOFF_MS
-                }
-            } else {
-                viewModel.showToast("Couldn't start mic — tap again")
-            }
-        }
-    }
-
-    fun scheduleRestartIfHandsFree(delayMs: Long, expectBargeIn: Boolean) {
-        session.restartRunnable?.let { voiceHandler.removeCallbacks(it) }
-        val runnable = Runnable {
-            session.restartRunnable = null
-            if (!latestIsHandsFree || !latestHasAudioPermission) return@Runnable
-            if (expectBargeIn) {
-                if (latestIsAgentsSpeaking && !session.recognizerRunning) {
-                    startVoiceCapture(bargeInOnly = true)
-                }
-            } else {
-                if (!latestIsAgentsSpeaking && !latestIsThinking && !session.recognizerRunning) {
-                    startVoiceCapture(bargeInOnly = false)
-                }
-            }
-        }
-        session.restartRunnable = runnable
-        voiceHandler.postDelayed(runnable, delayMs)
-    }
-
-    fun handleInstantStopBargeIn() {
-        if (session.hasSubmitted) return
-        session.hasSubmitted = true
-        stopRecognizerSilently(muteStopBeepMs = 320L)
-        session.lastPartial = ""
-        draftMessage = ""
-        viewModel.executeVoiceStopCommand()
-        // Wait silently and arm normal listening right away for the next command
-        if (latestIsHandsFree && latestHasAudioPermission) {
-            scheduleRestartIfHandsFree(delayMs = NORMAL_RESTART_DELAY_MS + 70L, expectBargeIn = false)
-        }
+        )
     }
 
     val audioPermissionLauncher = rememberLauncherForActivityResult(
@@ -299,234 +181,36 @@ fun StudioScreen(
     ) { granted ->
         hasAudioPermission = granted
         if (granted) {
+            viewModel.interruptSpeechOnly()
             viewModel.setHandsFreeMode(true)
-            startVoiceCapture(bargeInOnly = false)
+            vadEngine.start(viewModel.currentNetworkProfile().vadSampleRateHz)
         }
     }
 
-    DisposableEffect(speechRecognizer) {
-        speechRecognizer?.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {
-                session.didRetryBusy = false
-                session.recognizerRunning = true
-                if (session.isBargeIn) {
-                    session.consecutiveBargeInErrors = 0
-                }
-                // Only light up the UI mic indicator in normal listening mode, not silent barge-in
-                viewModel.setListening(!session.isBargeIn)
-                // Restore system/notification streams shortly after start chime window completes
-                viewModel.beepSilencer.scheduleRestoreAfter(150L)
-            }
+    // Keep hardware VAD stream aware of agent speech (enables echo-safe voice barge-in) & AI processing
+    LaunchedEffect(isAgentsSpeaking) {
+        vadEngine.setAgentsSpeaking(isAgentsSpeaking)
+    }
 
-            override fun onBeginningOfSpeech() = Unit
+    LaunchedEffect(isThinking) {
+        vadEngine.setPausedForProcessing(isThinking)
+    }
 
-            override fun onRmsChanged(rmsdB: Float) = Unit
-            override fun onBufferReceived(buffer: ByteArray?) = Unit
+    // Single lifecycle controller: starts warm zero-beep AudioRecord once & keeps it open across turns
+    LaunchedEffect(isHandsFreeMode, hasAudioPermission) {
+        if (isHandsFreeMode && hasAudioPermission) {
+            val profile = viewModel.currentNetworkProfile()
+            vadEngine.start(profile.vadSampleRateHz)
+        } else {
+            vadEngine.stop()
+        }
+    }
 
-            override fun onEndOfSpeech() {
-                session.autoSubmitRunnable?.let { voiceHandler.removeCallbacks(it) }
-                session.autoSubmitRunnable = null
-                session.recognizerRunning = false
-                // Suppress Android's stop-listening chime without touching STREAM_MUSIC
-                viewModel.beepSilencer.muteBrieflyForMicEvent(320L)
-                viewModel.setListening(false)
-            }
-
-            override fun onError(error: Int) {
-                session.autoSubmitRunnable?.let { voiceHandler.removeCallbacks(it) }
-                session.autoSubmitRunnable = null
-                val wasBargeIn = session.isBargeIn
-                session.recognizerRunning = false
-                viewModel.setListening(false)
-
-                if (wasBargeIn) {
-                    if (error == SpeechRecognizer.ERROR_AUDIO || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
-                        session.consecutiveBargeInErrors++
-                        if (session.consecutiveBargeInErrors >= 2) {
-                            session.bargeInBackoffUntilMs = System.currentTimeMillis() + BARGE_IN_BACKOFF_MS
-                            viewModel.beepSilencer.scheduleRestoreAfter(180L)
-                            return
-                        }
-                    }
-                    viewModel.beepSilencer.scheduleRestoreAfter(180L)
-                    if (latestIsHandsFree && latestIsAgentsSpeaking) {
-                        scheduleRestartIfHandsFree(BARGE_IN_RESTART_DELAY_MS, expectBargeIn = true)
-                    }
-                    return
-                }
-
-                // Never drop spoken words if partial transcription already captured speech!
-                if (session.lastPartial.isNotBlank() && !session.hasSubmitted) {
-                    submitVoiceTranscript(session.lastPartial)
-                    return
-                }
-
-                viewModel.beepSilencer.scheduleRestoreAfter(180L)
-                when (error) {
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
-                        if (!session.didRetryBusy) {
-                            session.didRetryBusy = true
-                            try {
-                                speechRecognizer.cancel()
-                            } catch (_: Exception) {
-                                // Safe cancel
-                            }
-                            if (latestIsHandsFree) {
-                                scheduleRestartIfHandsFree(BARGE_IN_RESTART_DELAY_MS, expectBargeIn = latestIsAgentsSpeaking)
-                            } else {
-                                viewModel.beepSilencer.forceRestore()
-                                viewModel.showToast("Mic resetting — please tap once more")
-                            }
-                        }
-                    }
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
-                        viewModel.setHandsFreeMode(false)
-                        audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                    }
-                    SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> {
-                        if (!latestIsHandsFree) {
-                            viewModel.showToast("Voice needs internet — check connection")
-                        } else {
-                            scheduleRestartIfHandsFree(1200L, expectBargeIn = latestIsAgentsSpeaking)
-                        }
-                    }
-                    SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
-                        if (latestIsHandsFree && !latestIsThinking && !latestIsAgentsSpeaking) {
-                            scheduleRestartIfHandsFree(NORMAL_RESTART_DELAY_MS, expectBargeIn = false)
-                        } else if (!latestIsHandsFree) {
-                            viewModel.showToast("Didn't catch that — tap Mic & speak clearly")
-                        }
-                    }
-                    SpeechRecognizer.ERROR_AUDIO -> {
-                        if (!latestIsHandsFree) {
-                            viewModel.showToast("Mic audio busy — try again")
-                        }
-                    }
-                    else -> Unit
-                }
-            }
-
-            override fun onResults(results: Bundle?) {
-                session.autoSubmitRunnable?.let { voiceHandler.removeCallbacks(it) }
-                session.autoSubmitRunnable = null
-                val wasBargeIn = session.isBargeIn
-                session.recognizerRunning = false
-                viewModel.setListening(false)
-
-                val finalSpoken = results
-                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()
-                    ?.trim()
-                val bestText = if (!finalSpoken.isNullOrEmpty()) finalSpoken else session.lastPartial.trim()
-
-                // Check instant voice Stop/Chup barge-in command FIRST
-                if (bestText.isNotEmpty() && StopCommandDetector.isStopCommand(bestText)) {
-                    handleInstantStopBargeIn()
-                    return
-                }
-
-                // In barge-in mode (while agents are speaking), strictly ignore all non-stop echo!
-                if (wasBargeIn || latestIsAgentsSpeaking) {
-                    viewModel.beepSilencer.scheduleRestoreAfter(150L)
-                    if (latestIsHandsFree && latestIsAgentsSpeaking) {
-                        scheduleRestartIfHandsFree(BARGE_IN_RESTART_DELAY_MS, expectBargeIn = true)
-                    }
-                    return
-                }
-
-                if (bestText.isNotEmpty()) {
-                    submitVoiceTranscript(bestText)
-                } else {
-                    viewModel.beepSilencer.scheduleRestoreAfter(180L)
-                    if (latestIsHandsFree && !latestIsThinking) {
-                        scheduleRestartIfHandsFree(NORMAL_RESTART_DELAY_MS, expectBargeIn = false)
-                    } else if (!latestIsHandsFree) {
-                        viewModel.showToast("Didn't catch that — tap Mic & speak clearly")
-                    }
-                }
-            }
-
-            override fun onPartialResults(partialResults: Bundle?) {
-                val partial = partialResults
-                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()
-                    ?.trim()
-                if (partial.isNullOrEmpty()) return
-
-                // Zero-latency Stop/Chup command detection on partial transcripts
-                if (StopCommandDetector.isStopCommand(partial)) {
-                    handleInstantStopBargeIn()
-                    return
-                }
-
-                // Strictly ignore agent echo while agents are speaking
-                if (session.isBargeIn || latestIsAgentsSpeaking) return
-
-                session.lastPartial = partial
-                draftMessage = partial
-
-                // Client-side ~920ms VAD silence timer for instant hands-free turn-taking
-                session.autoSubmitRunnable?.let { voiceHandler.removeCallbacks(it) }
-                val submitRunnable = Runnable {
-                    session.autoSubmitRunnable = null
-                    if (!session.hasSubmitted && session.lastPartial.isNotBlank() && !session.isBargeIn) {
-                        val captured = session.lastPartial
-                        session.recognizerRunning = false
-                        viewModel.setListening(false)
-                        try {
-                            viewModel.beepSilencer.muteBrieflyForMicEvent(320L)
-                            speechRecognizer.stopListening()
-                        } catch (_: Exception) {
-                            // Safe stop
-                        }
-                        submitVoiceTranscript(captured)
-                    }
-                }
-                session.autoSubmitRunnable = submitRunnable
-                voiceHandler.postDelayed(submitRunnable, AUTO_SUBMIT_SILENCE_MS)
-            }
-
-            override fun onEvent(eventType: Int, params: Bundle?) = Unit
-        })
+    DisposableEffect(vadEngine) {
         onDispose {
-            cancelVoiceTimers()
-            voiceHandler.removeCallbacksAndMessages(null)
-            session.recognizerRunning = false
+            vadEngine.stop()
+            mainHandler.removeCallbacksAndMessages(null)
             viewModel.beepSilencer.forceRestore()
-            try {
-                speechRecognizer?.destroy()
-            } catch (_: Exception) {
-                // Safe destroy
-            }
-        }
-    }
-
-    // Hands-free lifecycle controller: seamlessly transitions between normal listening & silent Stop/Chup barge-in
-    LaunchedEffect(isHandsFreeMode, isAgentsSpeaking, isThinking, hasAudioPermission) {
-        if (!isHandsFreeMode || !hasAudioPermission) {
-            return@LaunchedEffect
-        }
-        if (isAgentsSpeaking) {
-            if (!session.isBargeIn && session.recognizerRunning) {
-                stopRecognizerSilently(muteStopBeepMs = 280L)
-            }
-            if (System.currentTimeMillis() >= session.bargeInBackoffUntilMs && !session.recognizerRunning) {
-                delay(350L)
-                if (latestIsHandsFree && latestIsAgentsSpeaking && !session.recognizerRunning) {
-                    startVoiceCapture(bargeInOnly = true)
-                }
-            }
-        } else if (!isThinking) {
-            // Reset barge-in backoff once crew finishes speaking so next reply supports barge-in again
-            session.consecutiveBargeInErrors = 0
-            session.bargeInBackoffUntilMs = 0L
-            if (session.isBargeIn && session.recognizerRunning) {
-                stopRecognizerSilently(muteStopBeepMs = 240L)
-            }
-            delay(NORMAL_RESTART_DELAY_MS)
-            if (latestIsHandsFree && !latestIsAgentsSpeaking && !latestIsThinking && !session.recognizerRunning) {
-                startVoiceCapture(bargeInOnly = false)
-            }
         }
     }
 
@@ -583,6 +267,8 @@ fun StudioScreen(
                     hasCameraPermission = hasCameraPermission,
                     projectTitle = activeProjectTitle,
                     isListening = isListening,
+                    trendCount = trends.size,
+                    onOpenTrends = { showTrends = true },
                     onRegisterFrameCapture = { capturer ->
                         viewModel.registerCameraFrameCapturer(capturer)
                     },
@@ -595,6 +281,7 @@ fun StudioScreen(
                     activeSpeakingAgent = activeSpeakingAgent,
                     lockedAgent = lockedAgent,
                     mutedAgents = mutedAgents,
+                    syncedTrendCount = trends.size,
                     onAgentClick = { viewModel.toggleLockAgent(it) },
                     onToggleMuteAgent = { viewModel.toggleMuteAgent(it) },
                     modifier = Modifier
@@ -614,11 +301,10 @@ fun StudioScreen(
                         viewModel.sendUserMessage(toSend)
                     },
                     onRaiseHand = {
-                        cancelVoiceTimers()
                         viewModel.executeVoiceStopCommand()
                         if (hasAudioPermission) {
                             viewModel.setHandsFreeMode(true)
-                            startVoiceCapture(bargeInOnly = false)
+                            vadEngine.start(viewModel.currentNetworkProfile().vadSampleRateHz)
                         } else {
                             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         }
@@ -636,13 +322,15 @@ fun StudioScreen(
             BottomControlBar(
                 isListening = isListening,
                 isCameraOn = isCameraOn && hasCameraPermission,
+                savedFilesCount = artifacts.size,
                 onMicClick = {
-                    if (isListening && !isAgentsSpeaking) {
+                    if (isHandsFreeMode && !isAgentsSpeaking) {
                         viewModel.setHandsFreeMode(false)
-                        stopRecognizerSilently(muteStopBeepMs = 320L)
+                        vadEngine.stop()
                     } else if (hasAudioPermission) {
+                        viewModel.interruptSpeechOnly()
                         viewModel.setHandsFreeMode(true)
-                        startVoiceCapture(bargeInOnly = false)
+                        vadEngine.start(viewModel.currentNetworkProfile().vadSampleRateHz)
                     } else {
                         audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     }
@@ -657,14 +345,8 @@ fun StudioScreen(
                 onUploadClick = { showUpload = true },
                 onFilesClick = { showFiles = true },
                 onEndClick = {
-                    cancelVoiceTimers()
-                    session.recognizerRunning = false
+                    vadEngine.stop()
                     viewModel.beepSilencer.forceRestore()
-                    try {
-                        speechRecognizer?.cancel()
-                    } catch (_: Exception) {
-                        // Safe cancel
-                    }
                     viewModel.interruptOrEndCall()
                 }
             )
@@ -799,6 +481,30 @@ fun StudioScreen(
                 viewModel.clearVerificationFeedback()
                 showSettings = false
             }
+        )
+    }
+
+    if (showTrends) {
+        TrendRadarSheet(
+            trends = trends,
+            lastUpdatedMs = trendsLastUpdatedMs,
+            lastNiche = trendsNiche,
+            isGrounded = trendsIsGrounded,
+            radarState = trendRadarState,
+            onRefreshLive = { niche -> viewModel.refreshLiveTrends(niche) },
+            onAddCustom = { input -> viewModel.addCustomTrend(input) },
+            onRemoveTrend = { id -> viewModel.removeTrend(id) },
+            onSaveTrend = { item -> viewModel.saveTrendToPack(item) },
+            onDiscussTrend = { item ->
+                showTrends = false
+                viewModel.discussTrendWithRiya(item)
+            },
+            onDiscussTopTrends = {
+                showTrends = false
+                viewModel.discussTopTrendsWithRiya()
+            },
+            onClearError = { viewModel.clearTrendError() },
+            onDismiss = { showTrends = false }
         )
     }
 }

@@ -9,6 +9,7 @@ import androidx.camera.view.PreviewView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
@@ -38,6 +40,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -59,6 +62,8 @@ fun CameraHostCard(
     hasCameraPermission: Boolean,
     projectTitle: String,
     isListening: Boolean,
+    trendCount: Int = 0,
+    onOpenTrends: () -> Unit = {},
     onRegisterFrameCapture: ((() -> Bitmap?)?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -202,6 +207,41 @@ fun CameraHostCard(
                         letterSpacing = 0.3.sp
                     ),
                     color = Color(0xFF67E8F9),
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                )
+            }
+        }
+        // Bottom-right Live YouTube & Facebook Trend Radar pill (48dp touch target)
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(4.dp)
+                .minimumInteractiveComponentSize()
+                .testTag("open_trends_button")
+                .clip(CircleShape)
+                .clickable(onClick = onOpenTrends),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = if (trendCount > 0) Color(0xCC1E293B) else Color(0xAA18181B),
+                border = BorderStroke(
+                    1.dp,
+                    if (trendCount > 0) Color(0xCC34D399) else Color(0xAAFB923C)
+                )
+            ) {
+                Text(
+                    text = if (trendCount > 0) {
+                        "🔥 $trendCount ${stringResource(R.string.badge_trends)}"
+                    } else {
+                        "🔥 ${stringResource(R.string.badge_trends)}"
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.2.sp
+                    ),
+                    color = if (trendCount > 0) Color(0xFF6EE7B7) else Color(0xFFFDBA74),
                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                 )
             }

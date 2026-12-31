@@ -51,6 +51,7 @@ import com.example.ui.theme.TextSecondary
 fun BottomControlBar(
     isListening: Boolean,
     isCameraOn: Boolean,
+    savedFilesCount: Int = 0,
     onMicClick: () -> Unit,
     onCameraClick: () -> Unit,
     onUploadClick: () -> Unit,
@@ -101,8 +102,9 @@ fun BottomControlBar(
             label = stringResource(R.string.label_files),
             contentDescription = stringResource(R.string.cd_files),
             containerColor = StudioGlassStrong.copy(alpha = 0.85f),
-            borderColor = StudioGlassBorder,
-            iconTint = TextPrimary,
+            borderColor = if (savedFilesCount > 0) LiveGreen.copy(alpha = 0.65f) else StudioGlassBorder,
+            iconTint = if (savedFilesCount > 0) LiveGreen else TextPrimary,
+            badgeCount = savedFilesCount,
             onClick = onFilesClick,
             testTag = "control_files_button"
         )
@@ -127,6 +129,7 @@ private fun StudioCircleControl(
     containerColor: Color,
     borderColor: Color,
     iconTint: Color,
+    badgeCount: Int = 0,
     onClick: () -> Unit,
     testTag: String
 ) {
@@ -144,22 +147,41 @@ private fun StudioCircleControl(
             .clickable(onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 2.dp)
     ) {
-        Surface(
-            shape = CircleShape,
-            color = animatedBg,
-            border = BorderStroke(1.dp, borderColor),
-            modifier = Modifier.size(50.dp)
-        ) {
-            Box(
-                modifier = Modifier.background(Color.Transparent),
-                contentAlignment = Alignment.Center
+        Box(contentAlignment = Alignment.Center) {
+            Surface(
+                shape = CircleShape,
+                color = animatedBg,
+                border = BorderStroke(1.dp, borderColor),
+                modifier = Modifier.size(50.dp)
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = contentDescription,
-                    tint = iconTint,
-                    modifier = Modifier.size(22.dp)
-                )
+                Box(
+                    modifier = Modifier.background(Color.Transparent),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = contentDescription,
+                        tint = iconTint,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+            if (badgeCount > 0) {
+                Surface(
+                    shape = CircleShape,
+                    color = LiveGreen,
+                    modifier = Modifier.align(Alignment.TopEnd)
+                ) {
+                    Text(
+                        text = if (badgeCount > 99) "99+" else badgeCount.toString(),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.sp,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                        ),
+                        color = Color(0xFF061016),
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
             }
         }
         Spacer(modifier = Modifier.height(4.dp))

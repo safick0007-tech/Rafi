@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -38,11 +39,14 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -76,12 +80,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ai.MultiAgentOrchestrator
 import com.example.data.AgentRole
 import com.example.data.ApiKeyEntry
 import com.example.data.ArtifactCategory
@@ -93,6 +99,7 @@ import com.example.data.StudioSettings
 import com.example.data.TargetLanguage
 import com.example.data.ThumbnailGenState
 import com.example.data.VerificationReport
+import com.example.ui.theme.BengaliFontFamily
 import com.example.ui.theme.EditorPrimary
 import com.example.ui.theme.EndCallRed
 import com.example.ui.theme.FacebookPrimary
@@ -521,10 +528,15 @@ fun ProductionPackSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     var selectedCategory by remember { mutableStateOf<ArtifactCategory?>(null) }
+    var expandedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val filtered = remember(artifacts, selectedCategory) {
         if (selectedCategory == null) artifacts
         else artifacts.filter { it.category == selectedCategory?.wireValue }
+    }
+    val categoryCounts = remember(artifacts) {
+        artifacts.groupingBy { it.category }.eachCount()
     }
 
     ModalBottomSheet(
@@ -540,21 +552,30 @@ fun ProductionPackSheet(
                 .padding(bottom = 28.dp)
         ) {
             Text("Production Pack", style = MaterialTheme.typography.headlineSmall)
-            Text("Stored offline on your device", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Text(
+                text = "Full scripts, SEO & AI video prompts saved offline on this device",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary
+            )
             Spacer(Modifier.height(10.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
                     FilterChip(
                         selected = selectedCategory == null,
                         onClick = { selectedCategory = null },
-                        label = { Text("All (${artifacts.size})") }
+                        label = { Text("All (${artifacts.size})") },
+                        modifier = Modifier.testTag("pack_filter_all")
                     )
                 }
                 items(ArtifactCategory.entries) { cat ->
+                    val count = categoryCounts[cat.wireValue] ?: 0
                     FilterChip(
                         selected = selectedCategory == cat,
                         onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
-                        label = { Text(cat.label) }
+                        label = {
+                            Text(if (count > 0) "${cat.label} ($count)" else cat.label)
+                        },
+                        modifier = Modifier.testTag("pack_filter_${cat.wireValue.lowercase()}")
                     )
                 }
             }
@@ -567,23 +588,37 @@ fun ProductionPackSheet(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "No saved deliverables yet.\nAsk in Deep Mode or upload a video/thumbnail!",
+                        text = if (selectedCategory == ArtifactCategory.PROMPTS) {
+                            "No AI video prompts saved yet.\nAsk the crew for a Reality Cinematic, 3D Animation, 2D Animation, or Motion Graphics video prompt!"
+                        } else {
+                            "No saved deliverables yet.\nAsk for a Cinematic/3D/2D prompt, use Deep Mode, or upload media!"
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextMuted
                     )
                 }
             } else {
                 LazyColumn(
-                    modifier = Modifier.heightIn(max = 400.dp),
+                    modifier = Modifier.heightIn(max = 460.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(filtered, key = { it.id }) { art ->
                         val role = AgentRole.fromIdOrName(art.agentId)
+                        val isExpanded = art.id in expandedIds
+                        val isBengali = MultiAgentOrchestrator.containsBengali(art.title + art.content)
+                        val textFont = if (isBengali) BengaliFontFamily else MaterialTheme.typography.bodySmall.fontFamily
+                        val isLongContent = art.content.length > 260 || art.content.count { it == '\n' } >= 6
+
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = StudioGlass,
-                            border = BorderStroke(1.dp, role.accent.copy(alpha = 0.45f)),
-                            modifier = Modifier.fillMaxWidth()
+                            border = BorderStroke(1.dp, role.accent.copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("artifact_card_${art.id}")
+                                .clickable {
+                                    expandedIds = if (isExpanded) expandedIds - art.id else expandedIds + art.id
+                                }
                         ) {
                             Column(modifier = Modifier.padding(14.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -599,7 +634,7 @@ fun ProductionPackSheet(
                                         )
                                     }
                                     if (art.score != null) {
-                                        Spacer(Modifier.width(8.dp))
+                                        Spacer(Modifier.width(6.dp))
                                         Surface(
                                             shape = CircleShape,
                                             color = ThumbnailPrimary.copy(alpha = 0.2f)
@@ -613,10 +648,13 @@ fun ProductionPackSheet(
                                         }
                                     }
                                     Spacer(Modifier.weight(1f))
-                                    IconButton(onClick = {
-                                        clipboard.setText(AnnotatedString(art.content))
-                                        onCopiedToast()
-                                    }) {
+                                    IconButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(art.content))
+                                            onCopiedToast()
+                                        },
+                                        modifier = Modifier.testTag("copy_artifact_${art.id}")
+                                    ) {
                                         Icon(
                                             Icons.Rounded.ContentCopy,
                                             contentDescription = "Copy deliverable",
@@ -624,7 +662,34 @@ fun ProductionPackSheet(
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
-                                    IconButton(onClick = { onDeleteArtifact(art.id) }) {
+                                    IconButton(
+                                        onClick = {
+                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(Intent.EXTRA_SUBJECT, art.title)
+                                                putExtra(Intent.EXTRA_TEXT, "${art.title}\n\n${art.content}")
+                                            }
+                                            try {
+                                                context.startActivity(
+                                                    Intent.createChooser(shareIntent, "Share ${art.title}")
+                                                )
+                                            } catch (_: Exception) {
+                                                // No share target available
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("share_artifact_${art.id}")
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Share,
+                                            contentDescription = "Share deliverable",
+                                            tint = TextSecondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onDeleteArtifact(art.id) },
+                                        modifier = Modifier.testTag("delete_artifact_${art.id}")
+                                    ) {
                                         Icon(
                                             Icons.Rounded.Delete,
                                             contentDescription = "Delete deliverable",
@@ -635,23 +700,64 @@ fun ProductionPackSheet(
                                 }
                                 Text(
                                     text = art.title,
-                                    style = MaterialTheme.typography.titleSmall,
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontFamily = textFont,
+                                        fontWeight = FontWeight.Bold
+                                    ),
                                     color = TextPrimary
                                 )
-                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "${role.personName} • ${formatPackAge(art.createdAt)}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = TextMuted
+                                )
+                                Spacer(Modifier.height(6.dp))
                                 Text(
                                     text = art.content,
-                                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.sp),
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = textFont,
+                                        lineHeight = 18.sp
+                                    ),
                                     color = TextSecondary,
-                                    maxLines = 8,
-                                    overflow = TextOverflow.Ellipsis
+                                    maxLines = if (isExpanded) Int.MAX_VALUE else 8,
+                                    overflow = if (isExpanded) TextOverflow.Visible else TextOverflow.Ellipsis
                                 )
+                                if (isLongContent) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                            contentDescription = null,
+                                            tint = role.accent,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = if (isExpanded) "Show less" else "Tap to view full prompt",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = role.accent
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+private fun formatPackAge(timestampMs: Long): String {
+    if (timestampMs <= 0L) return "Saved"
+    val diffSec = ((System.currentTimeMillis() - timestampMs) / 1000L).coerceAtLeast(0L)
+    return when {
+        diffSec < 60L -> "just now"
+        diffSec < 3600L -> "${diffSec / 60L}m ago"
+        diffSec < 86_400L -> "${diffSec / 3600L}h ago"
+        else -> "${diffSec / 86_400L}d ago"
     }
 }
 
